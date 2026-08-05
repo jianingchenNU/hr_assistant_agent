@@ -34,7 +34,7 @@ Edit `.env`:
 | Var | Example | Notes |
 |---|---|---|
 | `LLM_MODEL` | `claude-haiku-4-5-20251001` | Any LiteLLM model string. Use a `gpt-*` model if you only have `OPENAI_API_KEY`. |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | (your key) | Only the one matching `LLM_MODEL`'s provider is required. **Never commit a real key.** |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | (your key) | Only the one matching `LLM_MODEL`'s provider is required. |
 | `MCP_PYTHON` | `C:\...\Employee_management_MCP_server\.venv\Scripts\python.exe` | **Absolute path** to the MCP server's own venv Python — not this project's venv, and not a bare `python` on PATH. |
 | `MCP_SERVER_CWD` | `C:\...\Employee_management_MCP_server` | **Absolute path** to the MCP server repo root, so `-m employee_mcp.server` resolves. |
 | `EMP_MCP_DATA_PATH` | `./_run_data/employees.json` | Overridden automatically per run — see §4. |
