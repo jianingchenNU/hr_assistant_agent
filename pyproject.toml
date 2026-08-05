@@ -1,0 +1,18 @@
+[project]
+name = "hr-assistant-agent"
+version = "0.1.0"
+description = "HR Assistant Agent over Employee MCP (R1) — LLM tool-calling client with HITL writes and trajectory evals."
+requires-python = ">=3.10"
+dependencies = [
+    "mcp==1.25.0",
+    "litellm>=1.50",
+    "pyyaml>=6",
+    "python-dotenv>=1",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["agent*"]

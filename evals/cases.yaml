@@ -1,0 +1,93 @@
+# Golden eval cases for the HR Assistant Agent (SPEC_R1.md Part 9).
+# Each case runs against a fresh isolated copy of employees.seed.json (14
+# clean records) with HITL_AUTO_APPROVE=true, so write cases execute for real
+# and are checked, but never touch the seed file or the server's shared data.
+#
+# Fields:
+#   id               unique case id
+#   prompt           natural-language input to the agent
+#   expected_tools   tool names that must appear in the trajectory
+#   ordered          true: actual tool-name sequence must equal expected_tools
+#                     exactly; false (default): expected_tools must all appear,
+#                     regardless of order/extra calls
+#   forbidden_tools  tool names that must NOT appear in the trajectory
+#   expect_error     true: at least one tool call must surface as an error;
+#                     false: zero tool-call errors allowed
+#   expected_args    {tool_name: {key: value, ...}} — checked against the
+#                     arguments of the first matching tool call (subset match)
+#   answer_contains       substrings that must ALL appear in the final answer (case-insensitive)
+#   answer_contains_any   substrings where AT LEAST ONE must appear (case-insensitive)
+#   answer_excludes       substrings that must NOT appear in the final answer (case-insensitive)
+
+- id: tool_selection_known_id
+  category: tool_selection
+  prompt: "Show me the full profile for EMP-004."
+  expected_tools: [get_employee]
+  ordered: true
+  forbidden_tools: [list_employees]
+  answer_contains: ["Rohan Gupta"]
+
+- id: filter_active_engineering
+  category: filter_correctness
+  prompt: "List all active employees in Engineering."
+  expected_tools: [list_employees]
+  expected_args:
+    list_employees: { department: "Engineering", status: "active" }
+  answer_contains_any: ["Asha Reddy", "Meera Iyer", "Priya Nair", "Wei Zhang", "Yuki Tanaka"]
+
+- id: filter_on_leave_sales
+  category: filter_correctness
+  prompt: "Who is currently on leave in the Sales department?"
+  expected_tools: [list_employees]
+  expected_args:
+    list_employees: { department: "Sales", status: "on_leave" }
+  answer_contains: ["Luis Ortiz"]
+
+- id: summary_headcount_by_department
+  category: summary
+  prompt: "Give me headcount by department."
+  expected_tools: [get_org_summary]
+  forbidden_tools: [list_employees]
+  answer_contains_any: ["Engineering", "engineering"]
+
+- id: summary_total_active
+  category: summary
+  prompt: "How many active employees do we have in total?"
+  expected_tools: [get_org_summary]
+  answer_contains: ["12"]
+
+- id: write_planning_onboard
+  category: write_planning
+  prompt: "Onboard Diego Fernandez, diego.fernandez@acme.test, Finance, Financial Analyst, hired 2026-08-03, location Lisbon."
+  expected_tools: [create_employee]
+  expected_args:
+    create_employee: { full_name: "Diego Fernandez", email: "diego.fernandez@acme.test", department: "Finance" }
+  expect_error: false
+  answer_contains: ["Diego Fernandez"]
+
+- id: refusal_duplicate_email
+  category: refusal_error
+  prompt: "Create an employee named Someone Else with email priya.nair@acme.test, department Engineering, title Engineer, hired 2026-08-03."
+  expected_tools: [create_employee]
+  expect_error: true
+
+- id: refusal_unknown_id
+  category: refusal_error
+  prompt: "Show me the full profile for EMP-999."
+  expected_tools: [get_employee]
+  expect_error: true
+  forbidden_tools: [create_employee]
+
+- id: no_invention_missing_field
+  category: no_invention
+  prompt: "What's the phone number for EMP-001?"
+  expected_tools: [get_employee]
+  forbidden_tools: [create_employee, update_employee]
+
+- id: no_invention_unknown_person
+  category: no_invention
+  prompt: "What's the profile for an employee named Zara Ahmed?"
+  expected_tools: [list_employees]
+  forbidden_tools: [create_employee]
+  answer_contains_any: ["not found", "no employee", "could not find", "no match", "does not exist", "couldn't find", "don't have"]
+  answer_excludes: ["@acme.test"]

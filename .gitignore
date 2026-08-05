@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+_run_data/
+SPEC_R1.md
+CLAUDE_R1.md

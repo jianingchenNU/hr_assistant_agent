@@ -1,0 +1,98 @@
+"""MCP wiring — launch the Employee MCP server over stdio, discover its tools,
+and expose a minimal call surface the agent loop can drive.
+
+Launch shape mirrors the Task 1 smoke-test `_session()` exactly: same
+`StdioServerParameters`, same env passthrough, same cwd requirement.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from contextlib import AsyncExitStack
+from typing import Any
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+from .config import Config
+
+logger = logging.getLogger("hr_agent.mcp_client")
+
+
+def _mcp_env(config: Config) -> dict[str, str]:
+    env = os.environ.copy()
+    env["EMP_MCP_DATA_PATH"] = config.emp_mcp_data_path
+    env["EMP_MCP_AUDIT_PATH"] = config.emp_mcp_audit_path
+    env["EMP_MCP_READ_ONLY"] = "true" if config.emp_mcp_read_only else "false"
+    env["EMP_MCP_DEBUG"] = "true" if config.emp_mcp_debug else "false"
+    return env
+
+
+def mcp_tool_to_llm_spec(tool: Any) -> dict:
+    """Convert one MCP Tool (name/description/inputSchema) to the OpenAI-style
+    function-calling spec that LiteLLM expects across providers."""
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description or "",
+            "parameters": tool.inputSchema,
+        },
+    }
+
+
+class McpClient:
+    """Async context manager wrapping one Employee MCP stdio session.
+
+    Usage:
+        async with McpClient(config) as client:
+            specs = client.tool_specs
+            result = await client.call_tool("list_employees", {})
+    """
+
+    def __init__(self, config: Config) -> None:
+        self._config = config
+        self._stack = AsyncExitStack()
+        self._session: ClientSession | None = None
+        self.tool_specs: list[dict] = []
+
+    async def __aenter__(self) -> "McpClient":
+        params = StdioServerParameters(
+            command=self._config.mcp_python,
+            args=["-m", "employee_mcp.server"],
+            cwd=self._config.mcp_server_cwd,
+            env=_mcp_env(self._config),
+        )
+        read, write = await self._stack.enter_async_context(stdio_client(params))
+        session = await self._stack.enter_async_context(ClientSession(read, write))
+        await session.initialize()
+        self._session = session
+
+        tools = await session.list_tools()
+        self.tool_specs = [mcp_tool_to_llm_spec(t) for t in tools.tools]
+        names = [t.name for t in tools.tools]
+        logger.info("Discovered %d MCP tools: %s", len(names), ", ".join(names))
+        print(f"[mcp_client] discovered {len(names)} tools: {', '.join(names)}", file=sys.stderr)
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self._stack.aclose()
+
+    async def call_tool(self, name: str, arguments: dict) -> tuple[dict | str, bool]:
+        """Call an MCP tool. Returns (result, is_error).
+
+        On success, result is the parsed JSON dict the tool returned.
+        On a domain error (isError: true), result is the error text.
+        """
+        assert self._session is not None, "McpClient used outside its context"
+        result = await self._session.call_tool(name, arguments)
+        text = result.content[0].text if result.content else ""
+        if result.isError:
+            return text, True
+        try:
+            return json.loads(text), False
+        except json.JSONDecodeError:
+            return text, False
