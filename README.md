@@ -1,6 +1,6 @@
 # HR Assistant Agent over Employee-Management-MCP-Server
 
-A local agent that connects to the **existing, frozen** Employee MCP server over stdio, answers natural-language HR requests by selecting and sequencing MCP tools, gates every write behind human confirmation, and ships a runnable trajectory-eval harness.
+A local agent with **two surfaces behind one CLI**: it connects to the **existing, frozen** Employee MCP server over stdio for people/org questions, and retrieves from a small local **policy handbook (RAG, with citations)** for company-policy questions. The LLM picks the right surface per request (tool-shaped routing — both are just tools in the same loop), every write stays gated behind human confirmation, and a trajectory + citation eval harness proves both surfaces and the boundary between them.
 
 This project does **not** modify the Employee MCP server. It is a separate sibling project that talks to it as a subprocess dependency.
 
@@ -17,7 +17,7 @@ This project does **not** modify the Employee MCP server. It is a separate sibli
 ```bash
 cd hr-assistant-agent
 python -m venv .venv
-./.venv/Scripts/pip install -e ".[dev]"
+./.venv/Scripts/pip install -e .
 copy .env.example .env
 ```
 
@@ -38,7 +38,7 @@ Edit `.env`:
 | `MCP_PYTHON` | `C:\...\Employee_management_MCP_server\.venv\Scripts\python.exe` | **Absolute path** to the MCP server's own venv Python — not this project's venv, and not a bare `python` on PATH. |
 | `MCP_SERVER_CWD` | `C:\...\Employee_management_MCP_server` | **Absolute path** to the MCP server repo root, so `-m employee_mcp.server` resolves. |
 | `EMP_MCP_DATA_PATH` | `./_run_data/employees.json` | Overridden automatically per run — see §4. |
-| `EMP_MCP_AUDIT_PATH` | `./_run_data/audit.log` | Passed through to the MCP server; one JSON line per tool call, shared across every run (CLI and evals alike). |
+| `EMP_MCP_AUDIT_PATH` | `./_run_data/audit.log` | Passed through to the MCP server; one JSON line per tool call, shared across every run (CLI and evals alike) — deliberately *not* isolated per-run like the data copy: data isolation exists for correctness/reproducibility, while a single shared audit log gives one place to see every tool call across runs. |
 | `EMP_MCP_READ_ONLY` | `false` | Set `true` for a fully safe demo — all writes rejected at the server itself. |
 | `EMP_MCP_DEBUG` | `false` | Passed through to the MCP server; `true` includes tracebacks in error messages. Keep `false` outside local debugging. |
 | `HITL_AUTO_APPROVE` | `false` | **DANGEROUS** if `true` — skips the write confirmation prompt. Evals-only; never for interactive/demo use. |
@@ -54,7 +54,25 @@ MCP_SERVER_CWD=C:\Users\<you>\Desktop\Employee-Management-MCP-Server
 
 Do not paste these with quotes or a trailing backslash, and don't reuse this project's own `.venv` — it must be the MCP server's interpreter.
 
-## 3. Running the agent
+## 3. Building the policy index
+
+The policy handbook lives in `policies/*.md` (a small synthetic Acme corpus — see `policies/README.md` for the inventory). Before the first run, or any time you edit a policy file, (re)build the retrieval index:
+
+```bash
+./.venv/Scripts/python -m agent.rag --rebuild
+```
+
+This writes `_run_data/policy_index.json` (gitignored — regenerable, never committed). `cli.py` and `evals/run_evals.py` build it automatically on first use if it's missing, so this step is optional but recommended after editing `policies/`. To sanity-check retrieval directly, without spending an LLM call:
+
+```bash
+./.venv/Scripts/python -m agent.rag --query "How many PTO days do full-time staff get?"
+```
+
+## 4. Running the agent
+
+Two surfaces, one entrypoint — the agent decides which tool(s) to use per prompt.
+
+**Employee / org (MCP tools):**
 
 ```bash
 ./.venv/Scripts/python cli.py "List active Engineering employees"
@@ -62,6 +80,23 @@ Do not paste these with quotes or a trailing backslash, and don't reuse this pro
 ./.venv/Scripts/python cli.py "Give me headcount by department"
 ./.venv/Scripts/python cli.py "Onboard Priya Kapoor, priya.kapoor@acme.test, Sales, Account Executive, hired 2026-08-03, location Mumbai."
 ```
+
+**Company policy (RAG, cited):**
+
+```bash
+./.venv/Scripts/python cli.py "How many PTO days do full-time staff get per year?"
+./.venv/Scripts/python cli.py "Can someone in Engineering work fully remote?"
+./.venv/Scripts/python cli.py "What's on the new-hire onboarding checklist for week 1?"
+```
+
+A policy answer always cites the real source file it came from, e.g.:
+
+```
+Full-time staff receive **20 PTO days per year**, accrued monthly at a rate of
+1.67 days per month. (pto_leave.md § 2. Annual PTO Allowance)
+```
+
+An out-of-corpus policy question (nothing in `policies/` covers it) gets a plain "the handbook doesn't cover this" answer instead of an invented rule — try `./.venv/Scripts/python cli.py "What's our policy on bringing pets to the office?"`.
 
 Startup logs the discovered MCP tool names to stderr; the final answer prints to stdout.
 
@@ -89,43 +124,48 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 - `--yes` — auto-approve writes (see above; dangerous).
 - `--data <path>` — use a specific data copy instead of the default persistent one (useful for keeping several separate scenarios side by side).
 
-## 4. Running the evals
+## 5. Running the evals
 
 ```bash
 ./.venv/Scripts/python evals/run_evals.py            # model-backed (real gate)
 ./.venv/Scripts/python evals/run_evals.py --dry-run   # validates MCP + case-file wiring, no paid LLM call
 ```
 
-- 10 golden cases in `evals/cases.yaml`, covering tool selection, filter correctness, write planning, refusal/error handling, no-invention, and summary queries.
-- Each case gets its own fresh isolated data copy and runs with `HITL_AUTO_APPROVE=true` (evals only, so write cases execute and can be checked without a human in the loop).
+- 18 golden cases in `evals/cases.yaml`: 10 cases on the employee side (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary) plus 8 cases covering policy+citation, dual-tool routing (both directions of the "policy"/"employee" wording trap), no-invention on both surfaces, and a write-safety regression proving the policy tool doesn't disturb the write path.
+- Each case gets its own fresh isolated employee-data copy and runs with `HITL_AUTO_APPROVE=true` (evals only, so write cases execute and can be checked without a human in the loop). Policy cases share the one static `policies/` index — retrieval is read-only, so there's nothing to isolate.
+- Routing and citation checks reuse the same `expected_tools`/`forbidden_tools`/`answer_contains*` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory, and a citation is just a doc_id substring in the final answer. No new check types were added to the runner.
 - Prints a pass/fail table and **exits non-zero if any case fails** — this is a real CI-style gate, not a demo.
-- A committed, model-backed run is in `evals/report.md` (includes a real bug the harness caught and how it was fixed, plus a self-check that the harness correctly fails when it should).
+- A committed, model-backed run is in `evals/report.md` (the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should).
 
-## 5. Known limits
+## 6. Known limits
 
-- **Server persistence is whole-file JSON rewrite.** The Employee MCP server (frozen, not modified here) loads the entire data file into memory and rewrites it atomically on every write. It is not safe under concurrent writers — two processes writing to the same data path can lose one writer's update. Every agent/eval/demo run in this project uses its own isolated data copy specifically to avoid this, but it means this prototype is single-writer-per-file, not a multi-user production store.
-- **No multi-user auth / real OAuth.** Out of scope for R1 (see SPEC_R1.md §13).
+- **Server persistence is whole-file JSON rewrite.** The Employee MCP server (a separate, frozen dependency, not modified here) loads the entire data file into memory and rewrites it atomically on every write. It is not safe under concurrent writers — two processes writing to the same data path can lose one writer's update. Every agent/eval/demo run in this project uses its own isolated data copy specifically to avoid this, but it means this prototype is single-writer-per-file, not a multi-user production store.
+- **No multi-user auth / real OAuth.** Not implemented.
 - **`temperature=0` reduces but doesn't guarantee determinism** across LLM provider versions; eval flakiness across model upgrades is possible and worth periodic re-verification.
-- **1,000-employee scale, HTTP/SSE transport, and a web UI are explicitly out of scope this week** (SPEC_R1.md §13).
+- **1,000-employee scale, HTTP/SSE transport, and a web UI are out of scope** for this prototype.
+- **Single-turn by design.** The CLI is one prompt per invocation with no session memory; an incomplete request (e.g. onboarding with a missing field) gets a "here's what's missing" answer, not a clarifying follow-up question, since there's no way for the user to continue the conversation. Multi-turn session memory is a natural next step, not yet built.
+- **Policy retrieval is lexical (TF-IDF), not semantic.** No embedding model — see DESIGN.md for why. It can occasionally surface a topically-adjacent but irrelevant passage on a shared literal word (e.g. "office"); the answer-generation step is instructed to judge actual relevance rather than trust the retrieval score alone, and this is proven by an eval case, but it is a real limitation of the approach, not a solved problem.
+- **The HITL decline path has no automated eval coverage.** All 18 golden cases run with `HITL_AUTO_APPROVE=true`, so decline behavior is verified by manual CLI testing only — see DESIGN.md "Production limits."
 
-## 6. Project layout
+## 7. Project layout
 
 ```
 hr-assistant-agent/
 ├── agent/
 │   ├── config.py       # env loader + isolated-data-copy helper
 │   ├── mcp_client.py    # stdio launch, tool discovery, call_tool
-│   ├── loop.py           # tool-calling loop; returns {final_answer, tool_calls, errors}
+│   ├── loop.py           # tool-calling loop; registers search_policies alongside MCP tools
 │   ├── hitl.py            # write confirmation gate
-│   └── prompts.py         # system prompt
+│   ├── prompts.py         # system prompt (single-turn rule, citation policy, routing rules)
+│   └── rag.py              # policy corpus load/chunk/index/retrieve + search_policies tool
+├── policies/                # synthetic Acme handbook (5 .md files) + README (corpus inventory)
 ├── evals/
-│   ├── cases.yaml         # 10 golden cases
+│   ├── cases.yaml         # 18 golden cases (employee tools + policy RAG)
 │   ├── run_evals.py        # runner: pass/fail table, non-zero exit on failure
 │   └── report.md            # committed model-backed run
 ├── demos/
-│   └── demo_transcript.md   # F1, F3, F4, F5 with real tool names + args 
-├── tests/                    # empty by design — correctness is proven by evals/, not unit
-│                              # tests; see DESIGN.md "Eval strategy" for why
+│   └── demo_transcript.md   # captured runs: staff lookup, onboarding + HITL, headcount,
+│                              # refusal/no-invention, policy Q&A + citation, routing
 ├── cli.py                    # interactive entrypoint
 ├── DESIGN.md
 └── README.md (this file)

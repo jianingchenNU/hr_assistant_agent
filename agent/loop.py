@@ -15,6 +15,7 @@ from typing import Awaitable, Callable
 
 import litellm
 
+from . import rag
 from .mcp_client import McpClient
 from .prompts import SYSTEM_PROMPT
 
@@ -51,7 +52,15 @@ async def run(
     model: str,
     confirm_write: ConfirmFn | None = None,
     max_steps: int = MAX_STEPS,
+    policy_index: rag.Index | None = None,
+    policy_top_k: int = rag.DEFAULT_TOP_K,
+    policy_min_score: float = rag.MIN_SCORE,
 ) -> AgentResult:
+    if policy_index is None:
+        policy_index = rag.load_or_build_index()
+
+    tool_specs = client.tool_specs + [rag.SEARCH_POLICIES_TOOL_SPEC]
+
     messages: list[dict] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": prompt},
@@ -60,7 +69,7 @@ async def run(
     errors: list[str] = []
 
     for _ in range(max_steps):
-        response = litellm.completion(model=model, messages=messages, tools=client.tool_specs, temperature=0)
+        response = litellm.completion(model=model, messages=messages, tools=tool_specs, temperature=0)
         message = response.choices[0].message
         calls = message.tool_calls or []
 
@@ -76,12 +85,32 @@ async def run(
             except json.JSONDecodeError:
                 args = {}
 
+            if name == "search_policies":
+                result = rag.search_policies_tool_result(
+                    args.get("query", ""), policy_index, k=policy_top_k, min_score=policy_min_score
+                )
+                trajectory.append(ToolCall(name=name, arguments=args, result_is_error=False))
+                messages.append(_tool_result_message(call.id, result))
+                continue
+
             if name in WRITE_TOOLS and confirm_write is not None:
                 approved = await confirm_write(name, args)
                 if not approved:
                     trajectory.append(ToolCall(name=name, arguments=args, result_is_error=False, declined=True))
                     messages.append(
-                        _tool_result_message(call.id, {"cancelled": True, "reason": "declined by user, no MCP call made"})
+                        _tool_result_message(
+                            call.id,
+                            {
+                                "cancelled": True,
+                                "cancelled_by": "user",
+                                "reason": (
+                                    "The user was shown a confirmation prompt for this write and chose not to "
+                                    "proceed. This is a deliberate decision, not an error, validation failure, "
+                                    "or system restriction. No MCP call was made and no record was changed. "
+                                    "Do not retry, do not treat this as a failure to diagnose."
+                                ),
+                            },
+                        )
                     )
                     continue
 

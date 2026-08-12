@@ -1,8 +1,5 @@
 """MCP wiring — launch the Employee MCP server over stdio, discover its tools,
 and expose a minimal call surface the agent loop can drive.
-
-Launch shape mirrors the Task 1 smoke-test `_session()` exactly: same
-`StdioServerParameters`, same env passthrough, same cwd requirement.
 """
 
 from __future__ import annotations

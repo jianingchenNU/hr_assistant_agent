@@ -1,6 +1,6 @@
 """Eval runner — executes golden cases against the agent, checks the tool
 trajectory against expectations, prints a pass/fail table, and exits non-zero
-if any case fails (SPEC_R1.md Part 9). This is the real gate, not a demo.
+if any case fails. This is the real correctness gate, not a demo.
 """
 
 from __future__ import annotations

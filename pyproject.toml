@@ -1,7 +1,7 @@
 [project]
 name = "hr-assistant-agent"
 version = "0.1.0"
-description = "HR Assistant Agent over Employee MCP (R1) — LLM tool-calling client with HITL writes and trajectory evals."
+description = "HR Assistant Agent over Employee MCP — LLM tool-calling client with HITL writes, policy-handbook RAG with citations, and trajectory evals."
 requires-python = ">=3.10"
 dependencies = [
     "mcp==1.25.0",

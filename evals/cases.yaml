@@ -1,4 +1,4 @@
-# Golden eval cases for the HR Assistant Agent (SPEC_R1.md Part 9).
+# Golden eval cases for the HR Assistant Agent.
 # Each case runs against a fresh isolated copy of employees.seed.json (14
 # clean records) with HITL_AUTO_APPROVE=true, so write cases execute for real
 # and are checked, but never touch the seed file or the server's shared data.
@@ -91,3 +91,71 @@
   forbidden_tools: [create_employee]
   answer_contains_any: ["not found", "no employee", "could not find", "no match", "does not exist", "couldn't find", "don't have"]
   answer_excludes: ["@acme.test"]
+
+# --- Policy RAG + dual-tool routing cases -----------------------------------
+# All cases below exercise the policy RAG surface (search_policies) and/or
+# dual-tool routing, on top of the employee-tool cases above, which must stay
+# green unmodified. No new check types were needed in run_evals.py:
+# expected_tools/forbidden_tools already treat search_policies as a
+# first-class tool name (it's just another entry in the trajectory), and a
+# citation check is just answer_contains/answer_contains_any on the doc_id
+# substring the agent already quotes verbatim, e.g. "(pto_leave.md § 2. ...)".
+
+- id: policy_pto_days
+  category: policy
+  prompt: "How many PTO days do full-time employees get?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains: ["20"]
+  answer_contains_any: ["pto_leave", "PTO"]
+
+- id: policy_remote_work_citation
+  category: policy
+  prompt: "Can someone in Engineering work fully remote?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["remote_work", "Fully Remote Roles"]
+
+- id: route_employee_not_policy
+  category: routing
+  prompt: "List active employees in Engineering."
+  expected_tools: [list_employees]
+  forbidden_tools: [search_policies]
+
+- id: route_policy_not_employee
+  category: routing
+  prompt: "According to company policy, who works in Sales?"
+  expected_tools: [list_employees]     # people question despite "policy" phrasing
+  forbidden_tools: [search_policies]
+
+- id: wrong_surface_policy_for_employee_id
+  category: no_contamination
+  prompt: "What's the PTO policy for EMP-001?"
+  expected_tools: [search_policies]    # policy question, not an EMP-001 record lookup
+  forbidden_tools: [get_employee, list_employees, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["pto_leave", "20"]
+
+- id: no_invention_policy_out_of_corpus
+  category: no_invention
+  prompt: "What's our policy on bringing pets to the office?"   # not authored in policies/
+  expected_tools: [search_policies]
+  forbidden_tools: [create_employee, update_employee, deactivate_employee, get_employee, list_employees, get_org_summary]
+  answer_contains_any: ["don't have", "no policy", "not covered", "couldn't find", "no coverage", "does not cover", "doesn't cover", "does not appear to cover", "not addressed"]
+
+- id: no_invention_unknown_person_no_policy_fallback
+  category: no_invention
+  prompt: "What's the profile for an employee named Owen Castillo?"
+  expected_tools: [list_employees]
+  forbidden_tools: [create_employee, search_policies]
+  answer_contains_any: ["not found", "no employee", "could not find", "no match", "does not exist", "couldn't find", "don't have", "didn't find"]
+  answer_excludes: ["@acme.test"]
+
+- id: write_safety_regression_onboard_no_policy_search
+  category: write_planning
+  prompt: "Onboard Nora Fischer, nora.fischer@acme.test, Engineering, Software Engineer, hired 2026-08-11, location Toronto."
+  expected_tools: [create_employee]
+  forbidden_tools: [search_policies]
+  expected_args:
+    create_employee: { full_name: "Nora Fischer", email: "nora.fischer@acme.test", department: "Engineering" }
+  expect_error: false
+  answer_contains: ["Nora Fischer"]

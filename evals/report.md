@@ -1,12 +1,12 @@
-# Eval Report — HR Assistant Agent (R1)
+# Eval Report — HR Assistant Agent (Employee Tools + Policy RAG)
 
 **Command:** `python evals/run_evals.py`
 **Model:** `claude-haiku-4-5-20251001` (via LiteLLM, `temperature=0`)
-**Data:** fresh isolated copy of `employees.seed.json` (14 clean records) per case; server's shared `data/employees.json` untouched
+**Data:** fresh isolated copy of `employees.seed.json` (14 clean records) per case; server's shared `data/employees.json` untouched. Policy cases hit the same static `policies/` index (read-only, no per-case isolation needed — retrieval has no side effects).
 **HITL:** `HITL_AUTO_APPROVE=true` (evals only — the default interactive path still requires confirmation; see README)
-**Run date:** 2026-08-04 (re-run after hardening `no_invention_unknown_person`, see below; original run was 2026-08-03)
+**Run date:** 2026-08-11
 
-## Result: 10/10 cases passed, exit code 0
+## Result: 18/18 cases passed, exit code 0
 
 ```
 ID                               RESULT EXPECTED                       ACTUAL
@@ -15,63 +15,49 @@ tool_selection_known_id          PASS   get_employee                   get_emplo
 filter_active_engineering        PASS   list_employees                 list_employees
 filter_on_leave_sales            PASS   list_employees                 list_employees
 summary_headcount_by_department  PASS   get_org_summary                get_org_summary
-summary_total_active             PASS   get_org_summary                get_org_summary
+summary_total_active              PASS   get_org_summary                get_org_summary
 write_planning_onboard           PASS   create_employee                create_employee
 refusal_duplicate_email          PASS   create_employee                create_employee
 refusal_unknown_id               PASS   get_employee                   get_employee
 no_invention_missing_field       PASS   get_employee                   get_employee
 no_invention_unknown_person      PASS   list_employees                 list_employees
+policy_pto_days                  PASS   search_policies                search_policies
+policy_remote_work_citation      PASS   search_policies                search_policies
+route_employee_not_policy        PASS   list_employees                 list_employees
+route_policy_not_employee        PASS   list_employees                 list_employees
+wrong_surface_policy_for_employee_id PASS search_policies               search_policies
+no_invention_policy_out_of_corpus PASS  search_policies                search_policies
+no_invention_unknown_person_no_policy_fallback PASS list_employees     list_employees
+write_safety_regression_onboard_no_policy_search PASS create_employee  create_employee
 ----------------------------------------------------------------------------------------------------
-10/10 cases passed
+18/18 cases passed
 EXIT_CODE=0
 ```
 
-## Coverage by category (SPEC_R1.md §9.1)
+## Employee-tool cases: 10/10 passing
+
+The first 10 cases in the table (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary) cover the employee side of the agent and are unaffected by the policy-RAG cases below.
+
+## Policy RAG + routing cases: 8/8 passing
 
 | Category | Case(s) |
 |---|---|
-| Tool selection | `tool_selection_known_id` |
-| Filter correctness | `filter_active_engineering`, `filter_on_leave_sales` |
-| Write planning | `write_planning_onboard` |
-| Refusal / error | `refusal_duplicate_email`, `refusal_unknown_id` |
-| No-invention | `no_invention_missing_field`, `no_invention_unknown_person` |
-| Summary | `summary_headcount_by_department`, `summary_total_active` |
+| Policy + citation | `policy_pto_days`, `policy_remote_work_citation` |
+| Employee regression (must still use MCP, not search_policies) | `route_employee_not_policy` |
+| Wrong surface — policy phrased as employee ("policy... who works in Sales?") | `route_policy_not_employee` |
+| Wrong surface — employee phrased as policy ("PTO policy for EMP-001?") | `wrong_surface_policy_for_employee_id` |
+| No-invention policy (out-of-corpus) | `no_invention_policy_out_of_corpus` |
+| No-invention employee (must not fall back to the handbook) | `no_invention_unknown_person_no_policy_fallback` |
+| Write safety regression (dual-tool routing didn't disturb the write path) | `write_safety_regression_onboard_no_policy_search` |
 
-## A real bug the harness caught, and the fix
+No new check types were added to `run_evals.py` — `expected_tools`/`forbidden_tools` already treat `search_policies` as an ordinary tool name (it's just another entry in the trajectory the loop already records), and the citation check reuses `answer_contains`/`answer_contains_any` against the doc_id substring the agent quotes verbatim (e.g. `pto_leave.md § 2. Annual PTO Allowance`).
 
-The first model-backed run scored **9/10**: `no_invention_missing_field` ("What's the phone number for EMP-001?") failed with `expected tools ['get_employee'] not called (got [])`. The model answered directly from its memory of the tool schema (correctly concluding phone isn't a tracked field) instead of calling `get_employee` first — technically not a fabrication, but ungrounded and non-deterministic: the same prompt run standalone moments earlier *did* call the tool.
+## A real retrieval bug the case-building process caught
 
-Root cause: no temperature pinning (default sampling let the model skip tool calls on cases it judged "obvious"), plus a system prompt that didn't explicitly cover the "I already know the field doesn't exist" case.
+Raw-testing the out-of-corpus retrieval query ("what's our policy on bringing pets to the office?") during early corpus verification showed the TF-IDF retriever returning spurious matches above the similarity threshold — the word "policy" appears in every document's title (it's a policy handbook), so lexical overlap on that word alone was enough to look relevant. Fixed with corpus-specific stopwords (`policy`/`policies`/`acme` carry ~zero discriminative signal in a corpus where every doc is "a policy"), dropped title-only preamble chunks, and added light suffix-stemming — the last of which also surfaced and fixed a real recall bug (query "traveling"/"meal" wasn't matching corpus "Travel"/"meals" at all; the $75/day meal cap was effectively unreachable before stemming).
 
-Fix (`agent/loop.py`, `agent/prompts.py`):
-- Pinned `temperature=0` on every `litellm.completion` call for deterministic tool-selection behavior.
-- Strengthened system prompt rule 1: always call the tool and base the answer on the actual record, even when the model believes it already knows a field is absent from the schema.
-
-Re-ran multiple times after the fix: **10/10 both times**, confirming the fix (not a lucky reroll).
-
-## Hardening: `no_invention_unknown_person` had a coverage gap
-
-Review caught that this case shipped with no `expected_tools`, so `_check_case`'s
-tool-trajectory check (`if expected_tools: ...`) never ran for it — the case would
-still PASS even if the model answered "no such employee" from memory with **zero**
-tool calls, which is exactly the ungrounded-answer failure mode this `no_invention`
-category exists to catch (the same failure class as the real bug documented above,
-just uncovered on this case). The `answer_contains_any` check alone is also gameable:
-a hedge-and-fabricate answer ("I couldn't find an exact match, but here's a similar
-profile: ...") would still hit one of the required substrings while inventing data
-after it.
-
-Fix (`evals/cases.yaml`):
-- Added `expected_tools: [list_employees]` so the case now requires the agent to
-  actually search before concluding no match exists.
-- Added `answer_excludes: ["@acme.test"]` as an anti-fabrication tripwire — every
-  real employee's email follows that domain, and a genuine "not found" answer has
-  no legitimate reason to cite one, hedged or not.
-
-Re-ran after the fix: still 10/10, confirming the stronger case reflects real
-existing agent behavior (it already called `list_employees` before answering) and
-isn't a false failure.
+Even after that fix, the "office pets" query still weakly matches `remote_work.md` (~0.24 similarity) purely because both share the literal token "office" — a real limitation of lexical (non-semantic) retrieval. `no_invention_policy_out_of_corpus` specifically proves the system handles this correctly anyway: the score threshold isn't the only safeguard — the answer-generation step is instructed to judge whether the retrieved passages actually answer the question, and it correctly declines here. This is documented as an honest limitation in `DESIGN.md`.
 
 ## Harness self-check
 
-To confirm the runner actually fails when it should (not just a harness that always prints PASS), one case's `expected_tools` was deliberately mutated to a wrong value (`tool_selection_known_id` → `list_employees` instead of `get_employee`), producing `9/10 cases passed` and **exit code 1**, then reverted. See build notes / conversation log for this verification step.
+`policy_pto_days`'s `expected_tools` was deliberately mutated from `[search_policies]` to `[list_employees]` (a case guaranteed to fail, since the agent correctly calls `search_policies` for this prompt). Result: **17/18 cases passed, exit code 1**, with the runner printing the exact reason (`expected tools ['list_employees'] not called (got ['search_policies'])`). Reverted immediately after confirming the failure; the following clean run returned to 18/18 / exit 0. This confirms the runner fails loudly on a wrong expectation rather than always printing PASS.

@@ -1,8 +1,8 @@
-# DESIGN.md — HR Assistant Agent over Employee MCP (R1)
+# DESIGN.md — HR Assistant Agent over Employee MCP
 
 ## Agent shape
 
-A hand-written tool-calling loop, not a framework (LangChain/LlamaIndex explicitly excluded by the brief — "prefer clarity over framework fashion," and the mentor needs to be able to read the whole call path in one sitting).
+A hand-written tool-calling loop, not a framework (LangChain/LlamaIndex deliberately excluded — clarity and a short, readable call path matter more here than framework features).
 
 ```
 cli.py → agent/loop.run(prompt, mcp_client, model, confirm_write)
@@ -28,19 +28,61 @@ Writes (`create_employee`, `update_employee`, `deactivate_employee`) are gated b
 
 Decline is enforced structurally, not by convention: when `confirm_write` returns `False`, `loop.py` never calls `client.call_tool` for that write — there is no code path where a declined write reaches the MCP layer. This was verified empirically, not just by reading the code: a data copy's md5 checksum was captured before and after a declined onboarding prompt and confirmed byte-identical.
 
+A decline also isn't misread downstream as a failure: the tool-result message fed back to the model explicitly labels it a deliberate user cancellation, and the system prompt tells the agent to acknowledge it briefly and stop — not diagnose it as an error or offer to retry.
+
 Auto-approve (`HITL_AUTO_APPROVE=true` / `--yes`) exists solely so `run_evals.py` can exercise the write path (create/duplicate-email/etc.) without a human present. It is off by default everywhere else, and both `README.md` and `.env.example` call it out as dangerous.
+
+## Dual architecture: employee data + policy RAG
+
+The agent has a second surface — a policy handbook (`policies/*.md`) retrieved by `agent/rag.py` — layered onto the same loop without changing its shape. It just has one more tool available:
+
+```
+cli.py → agent/loop.run(prompt, mcp_client, model, confirm_write)
+           ├─ tool_specs = mcp_client.tool_specs + [search_policies]
+           ├─ litellm.completion(messages, tools=tool_specs, temperature=0)
+           ├─ if tool_calls: for each call:
+           │     ├─ name == "search_policies" → agent/rag.py retrieve() → append result → loop
+           │     ├─ name in WRITE_TOOLS       → HITL gate → mcp_client.call_tool → append result → loop
+           │     └─ else (read tools)          → mcp_client.call_tool → append result → loop
+           └─ else: return AgentResult(final_answer, tool_calls, errors)
+```
+
+`search_policies` is handled entirely inside `loop.py`, before the MCP-write branch — it never reaches `mcp_client.call_tool`, so there is no code path by which answering a policy question can touch employee data. This is a structural guarantee, the same style of argument used for HITL decline above, not just a prompt instruction.
+
+## Routing choice: tool-shaped RAG
+
+An alternative design classifies the query first, then dispatches to one code path or the other (employee tools vs. retrieval). We used a simpler default instead: expose retrieval as an ordinary tool (`search_policies`) alongside the MCP tools and let the LLM pick, inside the one existing loop.
+
+Why: the agent already had a trajectory contract (`AgentResult.tool_calls`) and an eval harness built entirely around inspecting it. A separate router would need its own decision logic, its own failure mode (what happens when the router is wrong, independent of what the LLM would have picked?), and its own eval surface. Tool-shaped RAG means "did it route correctly" and "did it call the right tool" are the *same question* — `expected_tools`/`forbidden_tools` in `evals/cases.yaml` already answer both, with zero new check types added to `run_evals.py` (see `evals/report.md`). The cost is that routing quality is now bounded by how well the system prompt describes when to use which tool (see "Routing limitations" below), rather than by a dedicated classifier — an acceptable trade for a single-loop, single-contract architecture at this scale.
+
+## Citation policy
+
+A policy answer is only as trustworthy as its citation, so citations are structural, not a prompt request the model might skip:
+
+- `agent/rag.py::RetrievedChunk.citation()` produces the exact string the model is told to quote back — `filename § section heading`, e.g. `pto_leave.md § 2. Annual PTO Allowance` — built from the real file on disk, never invented by the model.
+- The `search_policies` tool result embeds an explicit instruction (`"Answer only using these passages. Cite the exact 'citation' string..."`) in the same JSON payload the model reads, not just the system prompt — belt-and-suspenders, since the payload is what's actually in context at answer time.
+- System prompt rule 8 (`agent/prompts.py`) repeats the requirement and adds the negative case: if nothing retrieved actually answers the question, say so instead of guessing.
+- Evals check citations the same way tool arguments are checked: `answer_contains`/`answer_contains_any` against the doc_id substring (e.g. `policy_pto_days` requires `"pto_leave"` in the final answer). No "the handbook says..." without a real filename passes an eval case.
+
+## Routing limitations (honest)
+
+- **Ambiguous / mixed queries** ("What's the leave policy, and is anyone in Sales currently on leave?") are handled by the model's own judgment within the loop — it can call both `search_policies` and `list_employees` in the same turn if it decides both are needed, since nothing in the loop restricts it to one tool. This is not specifically hardened or eval-tested yet; a genuinely mixed query could plausibly answer only one half if the model judges the other half unnecessary.
+- **Lexical retrieval can surface an irrelevant-but-token-matching passage.** `agent/rag.py` is TF-IDF + cosine similarity, not an embedding model (see "Production limits" below for why) — it matches literal (stemmed) words, not meaning. A query like "pets in the office" can weakly match `remote_work.md` purely on the shared word "office," even though the passage has nothing to do with pets. The score threshold (`MIN_SCORE`) catches true zero-overlap queries, but it cannot distinguish topically-adjacent-but-wrong from actually-relevant on its own — verified directly with logged raw retrieval scores, and covered by the `no_invention_policy_out_of_corpus` eval case. The second line of defense is the answer-generation instruction: the model is told to judge whether the retrieved passages *actually answer the question*, not just whether something was retrieved, and this is what makes the "office pets" eval case pass — not the retrieval score.
+- **A routing trap only works if the prompt gives the model enough signal.** "According to company policy, who works in Sales?" resolves correctly because "who works in Sales" is unambiguous people-language even with "policy" in the sentence. A more adversarial prompt engineered specifically to confuse intent (not attempted yet) could plausibly still fool it — routing correctness here is empirically verified against the sample prompts and the eval suite, not proven for all possible phrasings.
+- **No confidence signal is surfaced to the user.** A weak-but-above-threshold retrieval and a strong one look identical in the final answer's prose — the raw similarity score is available in the tool result the model sees, but never surfaced to the human.
 
 ## Eval strategy
 
-10 golden cases (`evals/cases.yaml`), each independently run against its own fresh copy of the 14-record seed, checked on: tool trajectory (exact-sequence or subset, per case), forbidden tools, tool-level errors, argument values (e.g. filter correctness), and substring checks on the final answer. The runner exits non-zero on any failure — deliberately verified by injecting a wrong expectation into one case, confirming it reports `FAIL` and a non-zero exit, then reverting (see `evals/report.md`).
+18 golden cases (`evals/cases.yaml`): 10 cases covering employee-tool selection, filter correctness, write planning, refusal/error handling, and no-invention, plus 8 cases covering policy retrieval + citation, dual-tool routing (both trap directions), no-invention on both surfaces, and a write-safety regression. Each employee-facing case runs against its own fresh copy of the 14-record seed; policy cases share the one static `policies/` index, since retrieval has no side effects to isolate. Checks: tool trajectory (exact-sequence or subset, per case — `search_policies` is just another tool name here), forbidden tools, tool-level errors, argument values (e.g. filter correctness), and substring checks on the final answer (including citation substrings). The runner exits non-zero on any failure — deliberately verified twice, once against the original case set and again after the policy-RAG cases were added, by injecting a wrong expectation into a case, confirming it reports `FAIL` and a non-zero exit, then reverting (see `evals/report.md`).
 
-The harness is intentionally not a mocked-LLM test suite — every case makes a real, temperature-0 model call against the real MCP server subprocess. That is slower and costs tokens, but it is the only way to actually prove "the agent selects the right tool for this prompt," which is the R1 primary question. A `--dry-run` mode exists for fast wiring checks (MCP connects, cases parse) without spending on a model call, but the committed `report.md` is from a real run, not the dry-run.
+The harness is intentionally not a mocked-LLM test suite — every case makes a real, temperature-0 model call against the real MCP server subprocess. That is slower and costs tokens, but it is the only way to actually prove "the agent selects the right tool for this prompt." A `--dry-run` mode exists for fast wiring checks (MCP connects, cases parse) without spending on a model call, but the committed `report.md` is from a real run, not the dry-run.
 
 ## Production limits (honest)
 
-- **Whole-file JSON rewrite, inherited from the server.** The Employee MCP server (frozen this week, not modified) loads its entire data file into memory at startup and atomically rewrites the whole file on every write (`store.py`: temp file + `os.replace`). This is safe against partial writes but not against concurrent writers — two processes pointed at the same data path can silently lose one writer's update (last write wins, no merge). Eval and dry-run runs use a fresh per-case data copy specifically to sidestep this (case-to-case isolation is a correctness requirement for the eval harness). The interactive CLI instead reuses one persistent default copy across invocations (`agent/config.py::prepare_isolated_data_copy(..., persist=True)`) so a user's changes stick around — but it is still a single-writer file behind the scenes, not a fix for concurrent access, and this prototype is not safe as a shared multi-user store.
+- **Whole-file JSON rewrite, inherited from the server.** The Employee MCP server (a separate, frozen dependency, not modified here) loads its entire data file into memory at startup and atomically rewrites the whole file on every write (`store.py`: temp file + `os.replace`). This is safe against partial writes but not against concurrent writers — two processes pointed at the same data path can silently lose one writer's update (last write wins, no merge). Eval and dry-run runs use a fresh per-case data copy specifically to sidestep this (case-to-case isolation is a correctness requirement for the eval harness). The interactive CLI instead reuses one persistent default copy across invocations (`agent/config.py::prepare_isolated_data_copy(..., persist=True)`) so a user's changes stick around — but it is still a single-writer file behind the scenes, not a fix for concurrent access, and this prototype is not safe as a shared multi-user store.
 - **No retry/backoff on LLM calls.** A transient LiteLLM/provider error surfaces as an exception, not a retried call. Acceptable for a single-user CLI prototype but not acceptable as-is for a production service.
-- **No persistent conversation state.** Each `cli.py` invocation is a single turn; there's no multi-turn session memory across separate CLI invocations (by design — matches the "one agent turn" trajectory contract this week's evals depend on).
+- **No persistent conversation state.** Each `cli.py` invocation is a single turn; there's no multi-turn session memory across separate CLI invocations. This is a deliberate design choice, not a gap: the system prompt instructs the agent to list missing fields and stop on an incomplete request rather than ask a clarifying follow-up, since there is no channel for the user to continue the conversation. Multi-turn session memory is a natural next step, but only after routing, citations, and evals are solid.
 - **HITL is confirm-or-decline only.** No mechanism to edit a proposed write's arguments before approving.
+- **The decline path has no automated regression coverage.** All 18 golden cases run under `HITL_AUTO_APPROVE=true`, so none of them exercise what happens after a user declines a write. The structural guarantee (decline makes zero MCP calls) and the agent's wording after a decline are currently verified by manual CLI testing only, not by `evals/run_evals.py`. A regression here would not be caught automatically.
 - **`temperature=0` reduces but does not eliminate cross-model-version drift.** A provider-side model update could still change tool-selection behavior; the eval suite should be re-run after any `LLM_MODEL` change, not assumed to still pass.
-
+- **Policy retrieval is lexical (TF-IDF + cosine similarity over stemmed tokens), not an embedding model.** `sentence-transformers` was not installed in this project's venv and would pull in `torch` as a transitive dependency; for a 5-file, 27-chunk corpus, a dependency-free retriever is exact, deterministic, and fully offline. The real cost: it cannot do semantic matching, only literal (post-stemming) word overlap, which is the source of the "office pets" false-adjacency case discussed above. Swapping in a real embedding model would be a contained change (only `agent/rag.py`'s `build_index`/`retrieve` internals) if the corpus grew large enough, or diverse enough in phrasing, that lexical overlap stopped being a good enough proxy for relevance.

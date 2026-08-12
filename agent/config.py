@@ -71,7 +71,7 @@ def prepare_isolated_data_copy(
 
     Eval/dry-run callers pass an explicit run_id and leave persist=False, so
     each case always gets a fresh copy overwritten from seed — required for
-    case-to-case isolation (SPEC_R1.md Part 6).
+    case-to-case isolation.
 
     The interactive CLI passes persist=True with a fixed run_id: if that
     destination file already exists, it's reused as-is (accumulated edits
