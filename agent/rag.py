@@ -50,7 +50,6 @@ _STOPWORDS = frozenset(
 # genuinely out-of-corpus questions ("what's our policy on pets?") above the
 # similarity threshold on that word alone.
 
-
 def _stem(word: str) -> str:
     """Minimal suffix stripping (no stemmer library available/needed for a
     5-file corpus) so "meals"/"meal" and "traveling"/"Travel" score as the

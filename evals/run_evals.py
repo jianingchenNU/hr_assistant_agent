@@ -92,12 +92,20 @@ def _check_case(case: dict, tool_calls, final_answer: str, errors: list[str]) ->
     return (len(reasons) == 0), reasons
 
 
+async def _decline_write(name: str, arguments: dict) -> bool:
+    """Non-interactive stand-in for a human declining every write — used by
+    cases with `auto_approve: false`. Unlike hitl.confirm(), never blocks on
+    input(), so it's safe to run inside the automated eval harness."""
+    return False
+
+
 async def _run_case(case: dict, config) -> CaseResult:
     isolated_path = prepare_isolated_data_copy(config.mcp_server_cwd, run_id=case["id"])
-    case_config = replace(config, emp_mcp_data_path=str(isolated_path), hitl_auto_approve=True)
+    auto_approve = case.get("auto_approve", True)
+    case_config = replace(config, emp_mcp_data_path=str(isolated_path), hitl_auto_approve=auto_approve)
 
     async with McpClient(case_config) as client:
-        confirm_write = hitl.make_confirm_fn(auto_approve=True)
+        confirm_write = hitl.make_confirm_fn(auto_approve=True) if auto_approve else _decline_write
         result = await run_agent_turn(case["prompt"], client, case_config.llm_model, confirm_write=confirm_write)
 
     passed, reasons = _check_case(case, result.tool_calls, result.final_answer, result.errors)
