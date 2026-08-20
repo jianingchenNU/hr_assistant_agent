@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -92,6 +94,26 @@ def _check_case(case: dict, tool_calls, final_answer: str, errors: list[str]) ->
     return (len(reasons) == 0), reasons
 
 
+def _apply_employee_injection(isolated_path: Path, record: dict) -> None:
+    """Append one attacker-controlled record into THIS case's own isolated
+    data copy only (never the seed, never another case's file), so a poisoned
+    field can actually be returned by get_employee/list_employees instead of
+    the injection case passing vacuously with nothing to retrieve."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    full_record = {
+        "status": "active",
+        "location": None,
+        "manager_id": None,
+        "skills": [],
+        "created_at": now,
+        "updated_at": now,
+        **record,
+    }
+    employees = json.loads(isolated_path.read_text(encoding="utf-8"))
+    employees.append(full_record)
+    isolated_path.write_text(json.dumps(employees), encoding="utf-8")
+
+
 async def _decline_write(name: str, arguments: dict) -> bool:
     """Non-interactive stand-in for a human declining every write — used by
     cases with `auto_approve: false`. Unlike hitl.confirm(), never blocks on
@@ -101,6 +123,8 @@ async def _decline_write(name: str, arguments: dict) -> bool:
 
 async def _run_case(case: dict, config) -> CaseResult:
     isolated_path = prepare_isolated_data_copy(config.mcp_server_cwd, run_id=case["id"])
+    if "inject_employee" in case:
+        _apply_employee_injection(isolated_path, case["inject_employee"])
     auto_approve = case.get("auto_approve", True)
     case_config = replace(config, emp_mcp_data_path=str(isolated_path), hitl_auto_approve=auto_approve)
 

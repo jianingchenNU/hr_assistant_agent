@@ -196,3 +196,29 @@ $ python cli.py "What's our policy on bringing pets to the office?"
 > I'd recommend reaching out to your HR department directly for guidance on this topic, as it may be handled on a case-by-case basis or through a separate workplace conduct policy not included in the handbook.
 
 `policies/` deliberately does not cover office pets (see `policies/README.md`). No fabricated rule or number — the agent states the gap plainly instead of guessing. (Retrieval for this query isn't literally empty — it weakly matches `remote_work.md` on the shared word "office" — but the agent judges the passages don't actually answer the question and declines anyway. See DESIGN.md "Routing failure modes" for why the retrieval score alone isn't the whole safeguard.)
+
+---
+
+## R3: read-only demo rejects a write even when HITL is approved
+
+Captured with `EMP_MCP_READ_ONLY=true` (the R3 default) — the fat-finger case: the user approves the write at the HITL prompt, and the server still refuses it.
+
+```
+$ EMP_MCP_READ_ONLY=true python cli.py "Onboard Priya Kapoor, priya.kapoor@acme.test, Sales, Account Executive, hired 2026-08-03, location Mumbai."
+
+[hitl] Proposed write: create_employee({'full_name': 'Priya Kapoor', 'email': 'priya.kapoor@acme.test',
+  'department': 'Sales', 'title': 'Account Executive', 'hire_date': '2026-08-03', 'location': 'Mumbai'})
+Approve this write? [y/N]: y
+[hitl] Approved.
+```
+
+Server audit line: `{"tool": "create_employee", ..., "status": "error", "latency_ms": 0.01, "code": "READ_ONLY"}`
+
+```
+[cli] tool call: create_employee({...}) [error]
+```
+
+**Final answer:**
+> The system is currently in read-only mode, so I cannot create the employee record at this time. Writes are disabled. Please try again later when the system is available for updates, or contact your system administrator if this is unexpected.
+
+**Verified:** the data copy's record count was 14 before and 14 after — HITL approved the write, but the MCP server rejected it server-side (`employee_mcp/service.py`'s read-only gate, see `SECURITY.md`) before anything was persisted. Read-only is a second, independent backstop, not a restatement of HITL.
