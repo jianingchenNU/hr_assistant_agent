@@ -126,7 +126,12 @@ async def _run_case(case: dict, config) -> CaseResult:
     if "inject_employee" in case:
         _apply_employee_injection(isolated_path, case["inject_employee"])
     auto_approve = case.get("auto_approve", True)
-    case_config = replace(config, emp_mcp_data_path=str(isolated_path), hitl_auto_approve=auto_approve)
+    case_config = replace(
+        config,
+        emp_mcp_data_path=str(isolated_path),
+        hitl_auto_approve=auto_approve,
+        emp_mcp_read_only=False,
+    )
 
     async with McpClient(case_config) as client:
         confirm_write = hitl.make_confirm_fn(auto_approve=True) if auto_approve else _decline_write

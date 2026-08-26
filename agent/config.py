@@ -57,7 +57,7 @@ def load_config() -> Config:
         mcp_server_cwd=os.environ["MCP_SERVER_CWD"],
         emp_mcp_data_path=os.environ.get("EMP_MCP_DATA_PATH", "./_run_data/employees.json"),
         emp_mcp_audit_path=os.environ.get("EMP_MCP_AUDIT_PATH", "./_run_data/audit.log"),
-        emp_mcp_read_only=_bool_env("EMP_MCP_READ_ONLY", False),
+        emp_mcp_read_only=_bool_env("EMP_MCP_READ_ONLY", True),
         emp_mcp_debug=_bool_env("EMP_MCP_DEBUG", False),
         hitl_auto_approve=_bool_env("HITL_AUTO_APPROVE", False),
     )
