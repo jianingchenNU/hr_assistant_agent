@@ -113,12 +113,17 @@ async def run(
 
         for call in calls:
             name = call.function.name
+            detail = None
             try:
                 args = json.loads(call.function.arguments or "{}")
             except json.JSONDecodeError as exc:
-                # Never guess arguments: no tool call, no confirm prompt. Hand the
-                # parse error back so the model can re-issue the call.
                 detail = f"{exc.msg} at char {exc.pos}"
+            else:
+                if not isinstance(args, dict):
+                    detail = f"arguments must be a JSON object, got {type(args).__name__}"
+            if detail is not None:
+                # Never guess arguments: no tool call, no confirm prompt. Hand the
+                # error back so the model can re-issue the call.
                 trajectory.append(ToolCall(name=name, arguments={}, result_is_error=True))
                 errors.append(f"{name}: INVALID_ARGUMENTS_JSON: {detail}")
                 messages.append(

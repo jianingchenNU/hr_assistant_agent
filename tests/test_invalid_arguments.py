@@ -71,6 +71,24 @@ def test_malformed_json_on_write_tool_skips_confirmation(monkeypatch: pytest.Mon
     _assert_invalid_args_payload(llm)
 
 
+def test_non_object_json_on_search_policies_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    llm = ScriptedLLM([tool_turn("search_policies", "[1]"), final_turn()]).install(monkeypatch)
+    client = StrictMcpClient()
+    confirm = RecordingConfirm(answer=True)
+
+    # policy_index=object(): retrieval would crash on it, so reaching
+    # rag.search_policies_tool_result at all fails this test.
+    result = _run(client, confirm_write=confirm)
+
+    assert client.invocations == []
+    assert confirm.calls == []
+    assert result.tool_calls[0].name == "search_policies"
+    assert result.tool_calls[0].result_is_error is True
+    assert result.errors == ["search_policies: INVALID_ARGUMENTS_JSON: arguments must be a JSON object, got list"]
+    _assert_invalid_args_payload(llm)
+    assert json.loads(llm.calls[1][-1]["content"])["detail"] == "arguments must be a JSON object, got list"
+
+
 def test_model_can_self_correct_after_malformed_json(monkeypatch: pytest.MonkeyPatch) -> None:
     llm = ScriptedLLM(
         [
