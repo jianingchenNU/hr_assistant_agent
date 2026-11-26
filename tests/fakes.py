@@ -1,7 +1,9 @@
 """Shared no-LLM, no-subprocess fakes for agent/loop.py unit tests.
 
-- ScriptedLLM replaces litellm's completion call with a fixed list of turns
-  and records the messages it was sent each turn.
+- ScriptedLLM replaces litellm.acompletion with an async fake that plays a
+  fixed list of turns and records the messages it was sent each turn. It
+  also makes the blocking litellm.completion raise, so a regression to the
+  sync call fails the test.
 - StrictMcpClient stands in for McpClient. call_tool raises AssertionError
   for any tool not in `allowed`, so a path that must not reach MCP fails the
   test loudly instead of passing silently.
@@ -63,7 +65,7 @@ class ScriptedLLM:
         self._turns = list(turns)
         self.calls: list[list[dict]] = []
 
-    def __call__(self, *, model, messages, tools, temperature):
+    async def __call__(self, *, model, messages, tools, temperature):
         assert temperature == 0
         # Snapshot: the loop keeps appending to the same list object.
         self.calls.append(list(messages))
@@ -72,8 +74,13 @@ class ScriptedLLM:
         return self._turns.pop(0)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> "ScriptedLLM":
-        monkeypatch.setattr(loop_module.litellm, "completion", self)
+        monkeypatch.setattr(loop_module.litellm, "acompletion", self)
+        monkeypatch.setattr(loop_module.litellm, "completion", _sync_completion_forbidden)
         return self
+
+
+def _sync_completion_forbidden(**_kwargs):
+    raise AssertionError("loop.run must use the async litellm.acompletion, not the blocking completion")
 
 
 class StrictMcpClient:

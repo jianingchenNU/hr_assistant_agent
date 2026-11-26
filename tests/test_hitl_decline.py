@@ -1,7 +1,8 @@
 """Unit coverage for the HITL decline path in agent/loop.py.
 
-No LLM call and no MCP subprocess: litellm.completion is monkeypatched to a
-scripted two-turn response, and the MCP client is a fake that fails the test
+No LLM call and no MCP subprocess: litellm.acompletion is monkeypatched to a
+scripted two-turn async response (and the blocking litellm.completion to a
+stub that fails the test if called), and the MCP client is a fake that fails the test
 if call_tool is ever invoked. This proves, without any live dependency, that
 declining a write (confirm_write -> False):
 
@@ -81,7 +82,7 @@ ONBOARD_ARGS = {
 async def _run_decline_scenario(monkeypatch: pytest.MonkeyPatch):
     captured_messages: list[list[dict]] = []
 
-    def fake_completion(*, model, messages, tools, temperature):
+    async def fake_acompletion(*, model, messages, tools, temperature):
         captured_messages.append(messages)
         if len(captured_messages) == 1:
             tool_call = _FakeToolCall("call_1", "create_employee", json.dumps(ONBOARD_ARGS))
@@ -93,7 +94,11 @@ async def _run_decline_scenario(monkeypatch: pytest.MonkeyPatch):
             )
         )
 
-    monkeypatch.setattr(loop_module.litellm, "completion", fake_completion)
+    def forbidden_sync_completion(**_kwargs):
+        raise AssertionError("loop.run must use the async litellm.acompletion")
+
+    monkeypatch.setattr(loop_module.litellm, "acompletion", fake_acompletion)
+    monkeypatch.setattr(loop_module.litellm, "completion", forbidden_sync_completion)
 
     fake_client = _FakeMcpClient()
 

@@ -102,7 +102,7 @@ async def run(
     errors: list[str] = []
 
     for _ in range(max_steps):
-        response = litellm.completion(model=model, messages=messages, tools=tool_specs, temperature=0)
+        response = await litellm.acompletion(model=model, messages=messages, tools=tool_specs, temperature=0)
         message = response.choices[0].message
         calls = message.tool_calls or []
 
@@ -115,8 +115,23 @@ async def run(
             name = call.function.name
             try:
                 args = json.loads(call.function.arguments or "{}")
-            except json.JSONDecodeError:
-                args = {}
+            except json.JSONDecodeError as exc:
+                # Never guess arguments: no tool call, no confirm prompt. Hand the
+                # parse error back so the model can re-issue the call.
+                detail = f"{exc.msg} at char {exc.pos}"
+                trajectory.append(ToolCall(name=name, arguments={}, result_is_error=True))
+                errors.append(f"{name}: INVALID_ARGUMENTS_JSON: {detail}")
+                messages.append(
+                    _tool_result_message(
+                        call.id,
+                        {
+                            "error": "INVALID_ARGUMENTS_JSON",
+                            "detail": detail,
+                            "instruction": "Re-issue the call with valid JSON arguments.",
+                        },
+                    )
+                )
+                continue
 
             if name == "search_policies":
                 result = rag.search_policies_tool_result(
