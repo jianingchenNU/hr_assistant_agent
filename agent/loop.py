@@ -1,10 +1,17 @@
 """Agent turn — a hand-written tool-calling loop.
 
 Send the user message + tool specs to the LLM; if it requests a tool, route
-it through an optional HITL gate (writes only), execute via the MCP client,
-feed the result back; repeat until a final answer or the step cap is hit.
-Returns the trajectory (ordered tool calls) alongside the final answer so
-evals can inspect what actually happened, not just what was said.
+it through the HITL gate (anything not on the read allow-list), execute via
+the MCP client, feed the result back; repeat until a final answer or the step
+cap is hit. Returns the trajectory (ordered tool calls) alongside the final
+answer so evals can inspect what actually happened, not just what was said.
+
+The write gate fails closed, in two ways:
+  - Allow-list, not deny-list: only tools named in READ_TOOLS skip
+    confirmation. Any other MCP tool, including one the server adds later,
+    is treated as a write and needs confirm_write to approve it.
+  - No callback means no write: if confirm_write is None, every gated call
+    is declined (same cancellation payload, declined=True, zero MCP calls).
 """
 
 from __future__ import annotations
@@ -19,7 +26,8 @@ from . import rag
 from .mcp_client import McpClient
 from .prompts import SYSTEM_PROMPT
 
-WRITE_TOOLS = {"create_employee", "update_employee", "deactivate_employee"}
+# Read allow-list. Every MCP tool NOT listed here goes through the HITL gate.
+READ_TOOLS = frozenset({"list_employees", "get_employee", "get_org_summary"})
 
 ConfirmFn = Callable[[str, dict], Awaitable[bool]]
 
@@ -93,8 +101,8 @@ async def run(
                 messages.append(_tool_result_message(call.id, result))
                 continue
 
-            if name in WRITE_TOOLS and confirm_write is not None:
-                approved = await confirm_write(name, args)
+            if name not in READ_TOOLS:
+                approved = await confirm_write(name, args) if confirm_write is not None else False
                 if not approved:
                     trajectory.append(ToolCall(name=name, arguments=args, result_is_error=False, declined=True))
                     messages.append(
