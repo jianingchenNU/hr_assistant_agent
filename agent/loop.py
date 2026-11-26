@@ -11,7 +11,9 @@ The write gate fails closed, in two ways:
     confirmation. Any other MCP tool, including one the server adds later,
     is treated as a write and needs confirm_write to approve it.
   - No callback means no write: if confirm_write is None, every gated call
-    is declined (same cancellation payload, declined=True, zero MCP calls).
+    is declined (declined=True, zero MCP calls) with HARNESS_BLOCKED_PAYLOAD,
+    which says cancelled_by="harness" so it can't be mistaken for a human
+    decline (USER_DECLINED_PAYLOAD, cancelled_by="user").
 """
 
 from __future__ import annotations
@@ -30,6 +32,29 @@ from .prompts import SYSTEM_PROMPT
 READ_TOOLS = frozenset({"list_employees", "get_employee", "get_org_summary"})
 
 ConfirmFn = Callable[[str, dict], Awaitable[bool]]
+
+# Fed back to the model when a human declines a gated call at the prompt.
+USER_DECLINED_PAYLOAD = {
+    "cancelled": True,
+    "cancelled_by": "user",
+    "reason": (
+        "The user was shown a confirmation prompt for this write and chose not to "
+        "proceed. This is a deliberate decision, not an error, validation failure, "
+        "or system restriction. No MCP call was made and no record was changed. "
+        "Do not retry, do not treat this as a failure to diagnose."
+    ),
+}
+
+# Fed back when no confirm_write callback is configured (fail-closed default).
+HARNESS_BLOCKED_PAYLOAD = {
+    "cancelled": True,
+    "cancelled_by": "harness",
+    "reason": (
+        "No confirmation channel is configured, so this write was blocked by default. "
+        "No MCP call was made and no record was changed. "
+        "This is not an error; do not retry."
+    ),
+}
 
 MAX_STEPS = 6
 
@@ -102,24 +127,15 @@ async def run(
                 continue
 
             if name not in READ_TOOLS:
-                approved = await confirm_write(name, args) if confirm_write is not None else False
-                if not approved:
+                if confirm_write is None:
+                    decline_payload = HARNESS_BLOCKED_PAYLOAD
+                elif not await confirm_write(name, args):
+                    decline_payload = USER_DECLINED_PAYLOAD
+                else:
+                    decline_payload = None
+                if decline_payload is not None:
                     trajectory.append(ToolCall(name=name, arguments=args, result_is_error=False, declined=True))
-                    messages.append(
-                        _tool_result_message(
-                            call.id,
-                            {
-                                "cancelled": True,
-                                "cancelled_by": "user",
-                                "reason": (
-                                    "The user was shown a confirmation prompt for this write and chose not to "
-                                    "proceed. This is a deliberate decision, not an error, validation failure, "
-                                    "or system restriction. No MCP call was made and no record was changed. "
-                                    "Do not retry, do not treat this as a failure to diagnose."
-                                ),
-                            },
-                        )
-                    )
+                    messages.append(_tool_result_message(call.id, decline_payload))
                     continue
 
             result, is_error = await client.call_tool(name, args)

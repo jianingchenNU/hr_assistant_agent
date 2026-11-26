@@ -50,7 +50,11 @@ def test_no_confirm_callback_declines_write(monkeypatch: pytest.MonkeyPatch) -> 
     assert result.errors == []
     payload = last_tool_payload(llm)
     assert payload["cancelled"] is True
-    assert payload["cancelled_by"] == "user"
+    assert payload["cancelled_by"] == "harness"
+    assert "No confirmation channel is configured" in payload["reason"]
+    assert "No MCP call was made" in payload["reason"]
+    assert "error" not in payload
+    assert payload == loop_module.HARNESS_BLOCKED_PAYLOAD
 
 
 def test_unknown_tool_is_gated_and_decline_makes_no_mcp_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,7 +67,7 @@ def test_unknown_tool_is_gated_and_decline_makes_no_mcp_call(monkeypatch: pytest
     assert confirm.calls == [("purge_employees", {"all": True})]
     assert client.invocations == []
     assert result.tool_calls[0].declined is True
-    assert last_tool_payload(llm)["cancelled"] is True
+    assert last_tool_payload(llm) == loop_module.USER_DECLINED_PAYLOAD
 
 
 def test_read_tool_skips_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
