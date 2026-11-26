@@ -13,6 +13,7 @@ sophistication, and a corpus this small doesn't need a vector DB.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -97,6 +98,7 @@ class Index:
     vocab: dict[str, int]
     idf: list[float]
     vectors: list[dict[int, float]]  # per-chunk sparse tf-idf vector, keyed by vocab index
+    corpus_fingerprint: str = ""  # see corpus_fingerprint(); "" = unknown (forces a rebuild on load)
 
 
 def _split_sections(raw: str) -> list[tuple[str, str]]:
@@ -122,6 +124,22 @@ def _split_sections(raw: str) -> list[tuple[str, str]]:
 _MIN_PREAMBLE_WORDS = 8  # below this, a "(document)" chunk is just the H1 title — not worth indexing
 
 
+def _corpus_files(policies_dir: Path) -> list[Path]:
+    """The indexed files: every *.md under policies_dir except README.md, sorted."""
+    return [p for p in sorted(policies_dir.glob("*.md")) if p.name.lower() != "readme.md"]
+
+
+def corpus_fingerprint(policies_dir: Path = POLICIES_DIR) -> str:
+    """sha256 over every indexed file, in sorted order, as
+    filename + NUL + content + NUL. The trailing NUL ends each file's record
+    so two different corpora can't concatenate to the same byte stream."""
+    h = hashlib.sha256()
+    for path in _corpus_files(policies_dir):
+        h.update(path.name.encode("utf-8") + b"\0")
+        h.update(path.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
 def load_corpus(policies_dir: Path = POLICIES_DIR) -> list[Chunk]:
     """Load every *.md file under policies_dir except README.md, chunked by
     section. A pre-heading "(document)" chunk is only kept if it has a real
@@ -131,9 +149,7 @@ def load_corpus(policies_dir: Path = POLICIES_DIR) -> list[Chunk]:
     say "policy".
     """
     chunks: list[Chunk] = []
-    for path in sorted(policies_dir.glob("*.md")):
-        if path.name.lower() == "readme.md":
-            continue
+    for path in _corpus_files(policies_dir):
         raw = path.read_text(encoding="utf-8")
         for heading, body in _split_sections(raw):
             text = f"{heading}\n{body}".strip()
@@ -197,6 +213,7 @@ def save_index(index: Index, path: Path = INDEX_PATH) -> None:
         "vocab": index.vocab,
         "idf": index.idf,
         "vectors": [{str(k): v for k, v in vec.items()} for vec in index.vectors],
+        "corpus_fingerprint": index.corpus_fingerprint,
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -205,18 +222,30 @@ def load_index(path: Path = INDEX_PATH) -> Index:
     payload = json.loads(path.read_text(encoding="utf-8"))
     chunks = [Chunk(**c) for c in payload["chunks"]]
     vectors = [{int(k): v for k, v in vec.items()} for vec in payload["vectors"]]
-    return Index(chunks=chunks, vocab=payload["vocab"], idf=payload["idf"], vectors=vectors)
+    return Index(
+        chunks=chunks,
+        vocab=payload["vocab"],
+        idf=payload["idf"],
+        vectors=vectors,
+        corpus_fingerprint=payload.get("corpus_fingerprint", ""),  # absent in pre-fingerprint indexes
+    )
 
 
 def rebuild_index(policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH) -> Index:
     index = build_index(load_corpus(policies_dir))
+    index.corpus_fingerprint = corpus_fingerprint(policies_dir)
     save_index(index, index_path)
     return index
 
 
 def load_or_build_index(policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH) -> Index:
+    """Reuse the saved index only if it was built from the current corpus.
+    A fingerprint mismatch, or an old index with no fingerprint, rebuilds."""
     if index_path.exists():
-        return load_index(index_path)
+        index = load_index(index_path)
+        if index.corpus_fingerprint and index.corpus_fingerprint == corpus_fingerprint(policies_dir):
+            return index
+        print("[rag] policy corpus changed, rebuilding index", file=sys.stderr)
     return rebuild_index(policies_dir, index_path)
 
 

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sys
 from contextlib import AsyncExitStack
 from typing import Any
@@ -20,12 +19,20 @@ logger = logging.getLogger("hr_agent.mcp_client")
 
 
 def _mcp_env(config: Config) -> dict[str, str]:
-    env = os.environ.copy()
-    env["EMP_MCP_DATA_PATH"] = config.emp_mcp_data_path
-    env["EMP_MCP_AUDIT_PATH"] = config.emp_mcp_audit_path
-    env["EMP_MCP_READ_ONLY"] = "true" if config.emp_mcp_read_only else "false"
-    env["EMP_MCP_DEBUG"] = "true" if config.emp_mcp_debug else "false"
-    return env
+    """Only the four EMP_MCP_* vars the server reads. Never os.environ: that
+    would hand LLM API keys and everything else in .env to the subprocess.
+
+    The MCP SDK's stdio_client merges this dict over its own
+    get_default_environment() (mcp/client/stdio/__init__.py, mcp 1.25.0),
+    which keeps a fixed allow-list of OS vars (PATH, SYSTEMROOT, TEMP, ...
+    on Windows), so the child still starts normally.
+    """
+    return {
+        "EMP_MCP_DATA_PATH": config.emp_mcp_data_path,
+        "EMP_MCP_AUDIT_PATH": config.emp_mcp_audit_path,
+        "EMP_MCP_READ_ONLY": "true" if config.emp_mcp_read_only else "false",
+        "EMP_MCP_DEBUG": "true" if config.emp_mcp_debug else "false",
+    }
 
 
 def mcp_tool_to_llm_spec(tool: Any) -> dict:
@@ -81,12 +88,16 @@ class McpClient:
     async def call_tool(self, name: str, arguments: dict) -> tuple[dict | str, bool]:
         """Call an MCP tool. Returns (result, is_error).
 
-        On success, result is the parsed JSON dict the tool returned.
-        On a domain error (isError: true), result is the error text.
+        The text of every text-type content block is joined with "\\n";
+        non-text blocks (images, resources) are ignored. On success, result
+        is that text parsed as JSON, or the raw text if it is not JSON. On a
+        domain error (isError: true), result is the error text.
         """
         assert self._session is not None, "McpClient used outside its context"
         result = await self._session.call_tool(name, arguments)
-        text = result.content[0].text if result.content else ""
+        text = "\n".join(
+            block.text for block in (result.content or []) if getattr(block, "type", None) == "text"
+        )
         if result.isError:
             return text, True
         try:
