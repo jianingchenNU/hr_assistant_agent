@@ -24,6 +24,12 @@ from pathlib import Path
 POLICIES_DIR = Path(__file__).resolve().parent.parent / "policies"
 INDEX_PATH = Path(__file__).resolve().parent.parent / "_run_data" / "policy_index.json"
 
+# Bump whenever a change alters what a saved index contains for the same
+# corpus: tokenizing, stemming, stopwords, chunking, or the stored format.
+#   1 = before versioning existed (no schema_version field saved)
+#   2 = -ed/-ing stems undouble a final consonant ("submitted" -> "submit")
+INDEX_SCHEMA_VERSION = 2
+
 DEFAULT_TOP_K = 3
 MIN_SCORE = 0.05  # below this, treat retrieval as "no coverage"
 
@@ -51,6 +57,18 @@ _STOPWORDS = frozenset(
 # genuinely out-of-corpus questions ("what's our policy on pets?") above the
 # similarity threshold on that word alone.
 
+_VOWELS = frozenset("aeiou")
+_KEEP_DOUBLE = frozenset("lsz")  # "fall"/"falling", "miss"/"missed", "buzz"/"buzzed" keep both letters
+
+
+def _undouble(stem: str) -> str:
+    """After stripping -ed/-ing: "submitt" -> "submit", "stopp" -> "stop",
+    "plann" -> "plan" (Porter step 1b). A doubled l, s or z is kept."""
+    if len(stem) >= 2 and stem[-1] == stem[-2] and stem[-1] not in _VOWELS and stem[-1] not in _KEEP_DOUBLE:
+        return stem[:-1]
+    return stem
+
+
 def _stem(word: str) -> str:
     """Minimal suffix stripping (no stemmer library available/needed for a
     5-file corpus) so "meals"/"meal" and "traveling"/"Travel" score as the
@@ -58,9 +76,9 @@ def _stem(word: str) -> str:
     if len(word) > 4 and word.endswith("ies"):
         return word[:-3] + "y"
     if len(word) > 4 and word.endswith("ing"):
-        return word[:-3]
+        return _undouble(word[:-3])
     if len(word) > 4 and word.endswith("ed"):
-        return word[:-2]
+        return _undouble(word[:-2])
     if len(word) > 3 and word.endswith("es"):
         return word[:-2]
     if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
@@ -98,7 +116,8 @@ class Index:
     vocab: dict[str, int]
     idf: list[float]
     vectors: list[dict[int, float]]  # per-chunk sparse tf-idf vector, keyed by vocab index
-    corpus_fingerprint: str = ""  # see corpus_fingerprint(); "" = unknown (forces a rebuild on load)
+    fingerprint: str = ""  # index_fingerprint() it was built under; "" = unknown (forces a rebuild on load)
+    schema_version: int = 1  # INDEX_SCHEMA_VERSION it was built under; 1 = saved before versioning existed
 
 
 def _split_sections(raw: str) -> list[tuple[str, str]]:
@@ -137,6 +156,16 @@ def corpus_fingerprint(policies_dir: Path = POLICIES_DIR) -> str:
     for path in _corpus_files(policies_dir):
         h.update(path.name.encode("utf-8") + b"\0")
         h.update(path.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def index_fingerprint(policies_dir: Path = POLICIES_DIR) -> str:
+    """Everything a saved index depends on: INDEX_SCHEMA_VERSION plus the
+    corpus. A saved index is reused only if this matches exactly, so a
+    tokenizer change (version bump) can't silently serve old stems."""
+    h = hashlib.sha256()
+    h.update(f"schema={INDEX_SCHEMA_VERSION}\0".encode("utf-8"))
+    h.update(f"corpus={corpus_fingerprint(policies_dir)}\0".encode("utf-8"))
     return h.hexdigest()
 
 
@@ -213,7 +242,8 @@ def save_index(index: Index, path: Path = INDEX_PATH) -> None:
         "vocab": index.vocab,
         "idf": index.idf,
         "vectors": [{str(k): v for k, v in vec.items()} for vec in index.vectors],
-        "corpus_fingerprint": index.corpus_fingerprint,
+        "fingerprint": index.fingerprint,
+        "schema_version": index.schema_version,
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -227,25 +257,33 @@ def load_index(path: Path = INDEX_PATH) -> Index:
         vocab=payload["vocab"],
         idf=payload["idf"],
         vectors=vectors,
-        corpus_fingerprint=payload.get("corpus_fingerprint", ""),  # absent in pre-fingerprint indexes
+        # Both absent in indexes saved before versioning: "" forces a rebuild.
+        fingerprint=payload.get("fingerprint", ""),
+        schema_version=payload.get("schema_version", 1),
     )
 
 
 def rebuild_index(policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH) -> Index:
     index = build_index(load_corpus(policies_dir))
-    index.corpus_fingerprint = corpus_fingerprint(policies_dir)
+    index.fingerprint = index_fingerprint(policies_dir)
+    index.schema_version = INDEX_SCHEMA_VERSION
     save_index(index, index_path)
     return index
 
 
 def load_or_build_index(policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH) -> Index:
-    """Reuse the saved index only if it was built from the current corpus.
-    A fingerprint mismatch, or an old index with no fingerprint, rebuilds."""
+    """Reuse the saved index only if its fingerprint matches index_fingerprint()
+    exactly. A different schema version, a changed corpus, or an old index with
+    no fingerprint all rebuild; the stderr line says which."""
     if index_path.exists():
         index = load_index(index_path)
-        if index.corpus_fingerprint and index.corpus_fingerprint == corpus_fingerprint(policies_dir):
+        if index.fingerprint and index.fingerprint == index_fingerprint(policies_dir):
             return index
-        print("[rag] policy corpus changed, rebuilding index", file=sys.stderr)
+        if index.schema_version != INDEX_SCHEMA_VERSION:
+            reason = f"index schema changed (v{index.schema_version} -> v{INDEX_SCHEMA_VERSION})"
+        else:
+            reason = "policy corpus changed"
+        print(f"[rag] {reason}, rebuilding index", file=sys.stderr)
     return rebuild_index(policies_dir, index_path)
 
 

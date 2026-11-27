@@ -50,7 +50,7 @@ def test_unchanged_corpus_reuses_index(corpus, monkeypatch, capsys) -> None:
 
     assert rebuilds == []
     assert REBUILD_MSG not in capsys.readouterr().err
-    assert index.corpus_fingerprint == rag.corpus_fingerprint(policies)
+    assert index.fingerprint == rag.index_fingerprint(policies)
 
 
 def test_edited_policy_file_triggers_rebuild(corpus, monkeypatch, capsys) -> None:
@@ -71,15 +71,15 @@ def test_edited_policy_file_triggers_rebuild(corpus, monkeypatch, capsys) -> Non
     assert REBUILD_MSG in capsys.readouterr().err
     assert rag.retrieve("sabbatical", index)[0].filename == "pto.md"
     saved = json.loads(index_path.read_text(encoding="utf-8"))
-    assert saved["corpus_fingerprint"] == rag.corpus_fingerprint(policies)
-    assert saved["corpus_fingerprint"] != first.corpus_fingerprint
+    assert saved["fingerprint"] == rag.index_fingerprint(policies)
+    assert saved["fingerprint"] != first.fingerprint
 
 
 def test_index_without_fingerprint_is_rebuilt(corpus, monkeypatch, capsys) -> None:
     policies, index_path = corpus
     rag.load_or_build_index(policies, index_path)
     saved = json.loads(index_path.read_text(encoding="utf-8"))
-    del saved["corpus_fingerprint"]  # simulate the pre-fix index format
+    del saved["fingerprint"]  # simulate an index with no fingerprint
     index_path.write_text(json.dumps(saved), encoding="utf-8")
     capsys.readouterr()
     rebuilds = _count_rebuilds(monkeypatch)
@@ -88,7 +88,7 @@ def test_index_without_fingerprint_is_rebuilt(corpus, monkeypatch, capsys) -> No
 
     assert rebuilds == [1]
     assert REBUILD_MSG in capsys.readouterr().err
-    assert "corpus_fingerprint" in json.loads(index_path.read_text(encoding="utf-8"))
+    assert json.loads(index_path.read_text(encoding="utf-8"))["fingerprint"]
 
 
 def test_fingerprint_tracks_add_and_ignores_readme(corpus) -> None:
