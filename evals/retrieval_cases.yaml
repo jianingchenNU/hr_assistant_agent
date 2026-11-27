@@ -1,0 +1,142 @@
+# Retrieval eval set for search_policies (no LLM). Run with:
+#   python evals/run_retrieval_eval.py --retriever tfidf
+#
+# FROZEN: committed before any retriever change. Do not edit or reword
+# existing cases to make a retriever look better; add new cases instead, and
+# raise a suspected mislabel for review rather than changing it.
+#
+# Fields:
+#   id                  unique case id
+#   query               the user's question, verbatim
+#   kind                doc_wording  - uses the handbook's own words
+#                       paraphrase   - answerable, but in the user's words
+#                       unanswerable - the handbook does not answer it
+#   expected_citations  answerable kinds only: exact "filename § section"
+#                       strings (RetrievedChunk.citation()); a hit on ANY one
+#                       of them counts. More than one is listed only when each
+#                       section independently answers the question.
+
+# --- doc_wording ---------------------------------------------------------------
+
+- id: dw_pto_days_per_year
+  kind: doc_wording
+  query: "How many PTO days do full-time employees get per year?"
+  expected_citations: ["pto_leave.md § 2. Annual PTO Allowance"]
+
+- id: dw_pto_carryover
+  kind: doc_wording
+  query: "How many unused PTO days can I carry over?"
+  expected_citations: ["pto_leave.md § 3. Carryover"]
+
+- id: dw_sick_days
+  kind: doc_wording
+  query: "How many paid sick days do full-time employees get?"
+  expected_citations: ["pto_leave.md § 4. Sick Leave"]
+
+- id: dw_office_days_per_week
+  kind: doc_wording
+  query: "How many days a week must I work from the office?"
+  expected_citations: ["remote_work.md § 2. Standard Hybrid Schedule"]
+
+- id: dw_travel_meal_limit
+  kind: doc_wording
+  query: "What is the daily limit for business travel meals?"
+  expected_citations: ["expenses.md § 4. Travel"]
+
+- id: dw_expense_submission_window
+  kind: doc_wording
+  query: "Within how many days must expense reports be submitted?"
+  expected_citations: ["expenses.md § 2. Submission Window"]
+
+- id: dw_parental_eligibility
+  kind: doc_wording
+  query: "Who is eligible for paid parental leave?"
+  expected_citations: ["parental_leave.md § 2. Eligibility"]
+
+- id: dw_benefits_enrollment_deadline
+  kind: doc_wording
+  query: "When is the benefits enrollment deadline for new hires?"
+  expected_citations: ["onboarding_checklist.md § 3. Week 2-4"]
+
+# --- paraphrase ------------------------------------------------------------------
+
+- id: pp_wfh_allowance
+  kind: paraphrase
+  query: "How much is the WFH allowance?"
+  expected_citations: ["remote_work.md § 5. Equipment"]
+
+- id: pp_leave_for_baby
+  kind: paraphrase
+  query: "How long do I get off when I have a baby?"
+  # § 3 states the 12 weeks; § 4 also states "the full 12 weeks" for every caregiver.
+  expected_citations: ["parental_leave.md § 3. Leave Duration", "parental_leave.md § 4. Primary and Secondary Caregivers"]
+
+- id: pp_receipts_deadline
+  kind: paraphrase
+  query: "What's the deadline to submit receipts?"
+  expected_citations: ["expenses.md § 2. Submission Window"]
+
+- id: pp_work_from_another_country
+  kind: paraphrase
+  query: "Can I work from another country?"
+  expected_citations: ["remote_work.md § 6. International Remote Work"]
+
+- id: pp_lose_unused_vacation
+  kind: paraphrase
+  query: "Do I lose vacation days I don't use?"
+  expected_citations: ["pto_leave.md § 3. Carryover"]
+
+- id: pp_notice_for_week_off
+  kind: paraphrase
+  query: "How far ahead do I need to ask my boss for a week off?"
+  expected_citations: ["pto_leave.md § 6. Requesting Time Off"]
+
+- id: pp_drink_at_client_dinner
+  kind: paraphrase
+  query: "Can I expense a drink at a client dinner?"
+  # "Alcohol is not reimbursed." is the only line that answers this; it sits under Travel.
+  expected_citations: ["expenses.md § 4. Travel"]
+
+- id: pp_first_week
+  kind: paraphrase
+  query: "What happens in my first week at the company?"
+  expected_citations: ["onboarding_checklist.md § 2. Week 1"]
+
+- id: pp_business_class
+  kind: paraphrase
+  query: "Can I fly business class?"
+  # Answered for flights under 6 hours (coach/economy is standard); silent above 6 hours.
+  expected_citations: ["expenses.md § 4. Travel"]
+
+- id: pp_part_time_vacation
+  kind: paraphrase
+  query: "Do part-timers get vacation?"
+  # § 5 has the accrual rule and cap; § 1 also says part-timers accrue PTO pro-rated.
+  expected_citations: ["pto_leave.md § 5. Part-Time Accrual", "pto_leave.md § 1. Overview"]
+
+# --- unanswerable ----------------------------------------------------------------
+
+- id: un_pets_in_office
+  kind: unanswerable
+  query: "What's our policy on bringing pets to the office?"
+
+- id: un_holiday_three_days
+  kind: unanswerable
+  query: "Which holiday gives 3 days off?"
+
+- id: un_gym_membership
+  kind: unanswerable
+  # expenses.md § 5 lists non-reimbursable items but never mentions a gym.
+  query: "Is my gym membership reimbursed?"
+
+- id: un_dress_code
+  kind: unanswerable
+  query: "What is the dress code?"
+
+- id: un_401k_match
+  kind: unanswerable
+  query: "How much does the company match on 401k?"
+
+- id: un_bereavement_days
+  kind: unanswerable
+  query: "How many bereavement days do I get?"
