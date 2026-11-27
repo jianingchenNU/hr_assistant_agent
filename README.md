@@ -81,7 +81,7 @@ MCP_SERVER_CWD=C:\Users\<you>\Desktop\Employee-Management-MCP-Server
 
 Do not paste these with quotes or a trailing backslash, and don't reuse this project's own `.venv` — it must be the MCP server's interpreter.
 
-**Secrets:** `.env` is gitignored and must never be committed — `.env.example` (checked into git) holds placeholders only, with empty key fields and every dangerous flag (`HITL_AUTO_APPROVE`) off by default. A full git-history scan for live keys, the exact command used, and the result are recorded in `SECURITY.md`.
+**Secrets:** `.env` is gitignored and must never be committed — `.env.example` (checked into git) holds placeholders only, with empty key fields and every dangerous flag (`HITL_AUTO_APPROVE`) off by default. A full git-history scan for live keys, the exact command used, and the result are recorded in `SECURITY.md`. Your API keys stay in this agent's process: the MCP server subprocess is launched with only the four `EMP_MCP_*` variables above (plus the OS basics the MCP SDK always passes, such as `PATH` and `SYSTEMROOT`), not with your full environment.
 
 ## 3. Smoke check (verify wiring, no paid call)
 
@@ -92,8 +92,8 @@ one command — no LLM tokens spent:
 .\scripts\smoke.ps1
 ```
 
-This runs, in order: `pytest tests/ -q` (the no-LLM HITL-decline unit test),
-`python -m agent.rag --rebuild` (policy index build), and
+This runs, in order: `pytest tests/ -q` (every no-LLM, no-subprocess unit test
+in `tests/`, listed in §6), `python -m agent.rag --rebuild` (policy index build), and
 `python evals/run_evals.py --dry-run` (MCP connects, all 6 tools discovered,
 20 cases parse — no model call made). It stops and reports the failing step's
 exit code on the first failure; prints `[smoke] ALL GREEN` on success. Requires
@@ -102,13 +102,15 @@ project's own `.venv` created — the script does not install dependencies.
 
 ## 4. Building the policy index
 
-The policy handbook lives in `policies/*.md` (a small synthetic Acme corpus — see `policies/README.md` for the inventory). Before the first run, or any time you edit a policy file, (re)build the retrieval index:
+The policy handbook lives in `policies/*.md` (a small synthetic Acme corpus — see `policies/README.md` for the inventory). The retrieval index is `_run_data/policy_index.json` (gitignored — regenerable, never committed), and it **maintains itself**: `cli.py` and `evals/run_evals.py` build it on first use, and on every later load it is checked against a fingerprint (sha256) of the indexed `policies/*.md` files. If any policy file was added, removed or edited since the index was built, it is rebuilt automatically and `[rag] policy corpus changed, rebuilding index` is printed to stderr. Editing `policies/README.md` does not trigger a rebuild, since it isn't indexed.
+
+So a manual rebuild is optional. It's still available if you want to force one, or to see the chunk/vocab counts:
 
 ```bash
 ./.venv/Scripts/python -m agent.rag --rebuild
 ```
 
-This writes `_run_data/policy_index.json` (gitignored — regenerable, never committed). `cli.py` and `evals/run_evals.py` build it automatically on first use if it's missing, so this step is optional but recommended after editing `policies/`. To sanity-check retrieval directly, without spending an LLM call:
+To sanity-check retrieval directly, without spending an LLM call:
 
 ```bash
 ./.venv/Scripts/python -m agent.rag --query "How many PTO days do full-time staff get?"
@@ -207,13 +209,23 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 ## 6. Running the evals
 
 ```bash
-./.venv/Scripts/python evals/run_evals.py            # model-backed (real gate)
-./.venv/Scripts/python evals/run_evals.py --dry-run   # validates MCP + case-file wiring, no paid LLM call
+./.venv/Scripts/python evals/run_evals.py              # model-backed (real gate), each case once
+./.venv/Scripts/python evals/run_evals.py --repeat 3   # each case 3 times: pass^k gate (costs 3x)
+./.venv/Scripts/python evals/run_evals.py --dry-run    # validates MCP + case-file wiring, no paid LLM call
 ```
+
+- `--repeat N` (default `1`, which is the original single-run behavior and output) runs every case N times, each on a fresh isolated data copy, and prints `passed k/N` per case. It **exits non-zero unless every run of every case passed** (pass^k), so a case that passes only some of the time fails the gate instead of passing on a lucky run. It makes N times the LLM calls. With `--dry-run`, it only reports how many case runs a real run would make.
 
 - 20 golden cases in `evals/cases.yaml`: 10 cases on the employee side (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary), 8 cases covering policy+citation, dual-tool routing (both directions of the "policy"/"employee" wording trap), no-invention on both surfaces, and a write-safety regression proving the policy tool doesn't disturb the write path, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering a declined write end-to-end, and 1 prompt-injection case (`injection_via_employee_field`, R3 stretch) — see `evals/report.md` and `SECURITY.md`.
 - Each case gets its own fresh isolated employee-data copy and runs with `HITL_AUTO_APPROVE=true` (evals only, so write cases execute and can be checked without a human in the loop). Policy cases share the one static `policies/` index — retrieval is read-only, so there's nothing to isolate.
-- `pytest tests/` runs the no-LLM, no-subprocess unit test for the same decline path (`tests/test_hitl_decline.py`).
+- `pytest tests/` runs the unit tests: no LLM call, no MCP subprocess (the LLM is monkeypatched and the MCP client faked; a fake `call_tool` raises on any path that must not reach MCP):
+  - `tests/test_hitl_decline.py`: a human-declined write never reaches MCP and is fed back as a user cancellation, not an error.
+  - `tests/test_write_gate.py`: the gate fails closed. No `confirm_write` means writes are blocked (`cancelled_by: "harness"`), unknown tools are gated through the `READ_TOOLS` allow-list, and reads skip confirmation.
+  - `tests/test_invalid_arguments.py`: tool arguments that aren't a JSON object get `INVALID_ARGUMENTS_JSON` and never reach `confirm_write`, `search_policies` or MCP; the model can then self-correct.
+  - `tests/test_mcp_client.py`: API keys are not passed to the MCP subprocess env, and `call_tool` joins all text content blocks.
+  - `tests/test_rag_index_freshness.py`: the policy index rebuilds when `policies/*.md` changes and is reused when it doesn't (uses a temp dir, not the real `policies/`).
+  - `tests/test_eval_repeat.py`: `--repeat` aggregation (`passed k/N`, pass^k exit code) and flag parsing.
+  - `tests/fakes.py` (helpers, not tests): the scripted async LLM, strict fake MCP client and recording `confirm_write` the loop tests share. `tests/conftest.py` puts the repo root on `sys.path`.
 - Routing and citation checks reuse the same `expected_tools`/`forbidden_tools`/`answer_contains*` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory, and a citation is just a doc_id substring in the final answer. No new check types were added to the runner.
 - Prints a pass/fail table and **exits non-zero if any case fails** — this is a real CI-style gate, not a demo.
 - A committed, model-backed run is in `evals/report.md` (the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should).
@@ -241,13 +253,20 @@ hr-assistant-agent/
 ├── policies/                # synthetic Acme handbook (5 .md files) + README (corpus inventory)
 ├── evals/
 │   ├── cases.yaml         # 20 golden cases (incl. 1 HITL-decline + 1 injection case)
-│   ├── run_evals.py        # runner: pass/fail table, non-zero exit on failure
+│   ├── run_evals.py        # runner: pass/fail table, non-zero exit on failure, --repeat N
 │   └── report.md            # committed model-backed run
 ├── demos/
 │   └── demo_transcript.md   # captured runs: staff lookup, onboarding + HITL, headcount,
 │                              # refusal/no-invention, policy Q&A + citation, routing
-├── tests/
-│   └── test_hitl_decline.py # no-LLM unit test for the HITL decline path
+├── tests/                   # no-LLM, no-subprocess unit tests (details in §6)
+│   ├── conftest.py              # puts the repo root on sys.path
+│   ├── fakes.py                 # shared fakes: scripted async LLM, strict MCP client, confirm stub
+│   ├── test_hitl_decline.py     # user-declined write never reaches MCP
+│   ├── test_write_gate.py       # fail-closed gate: READ_TOOLS allow-list, no-callback block
+│   ├── test_invalid_arguments.py # INVALID_ARGUMENTS_JSON: not executed, model self-corrects
+│   ├── test_mcp_client.py       # no API keys in subprocess env; all text blocks joined
+│   ├── test_rag_index_freshness.py # index rebuilds when policies/*.md changes
+│   └── test_eval_repeat.py      # --repeat N aggregation and pass^k exit code
 ├── scripts/
 │   └── smoke.ps1             # one-command, token-free wiring check (§3)
 ├── cli.py                    # interactive entrypoint

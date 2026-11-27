@@ -24,7 +24,7 @@ function Invoke-SmokeStep {
 
 Push-Location $repoRoot
 try {
-    Invoke-SmokeStep -Name "pytest (decline unit test)" -PythonArgs @("-m", "pytest", "tests/", "-q")
+    Invoke-SmokeStep -Name "pytest (no-LLM unit tests)" -PythonArgs @("-m", "pytest", "tests/", "-q")
     Invoke-SmokeStep -Name "policy index rebuild" -PythonArgs @("-m", "agent.rag", "--rebuild")
     Invoke-SmokeStep -Name "eval wiring dry-run (no paid call)" -PythonArgs @("evals/run_evals.py", "--dry-run")
     Write-Host "`n[smoke] ALL GREEN - pytest + rebuild + dry-run passed, no paid call made." -ForegroundColor Green

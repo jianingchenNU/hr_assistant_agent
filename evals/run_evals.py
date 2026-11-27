@@ -1,6 +1,10 @@
 """Eval runner — executes golden cases against the agent, checks the tool
 trajectory against expectations, prints a pass/fail table, and exits non-zero
 if any case fails. This is the real correctness gate, not a demo.
+
+    python evals/run_evals.py              # every case once (paid LLM calls)
+    python evals/run_evals.py --repeat 3   # every case 3x, prints passed k/3, pass^k exit code
+    python evals/run_evals.py --dry-run    # wiring check only, no LLM call
 """
 
 from __future__ import annotations
@@ -121,8 +125,10 @@ async def _decline_write(name: str, arguments: dict) -> bool:
     return False
 
 
-async def _run_case(case: dict, config) -> CaseResult:
-    isolated_path = prepare_isolated_data_copy(config.mcp_server_cwd, run_id=case["id"])
+async def _run_case(case: dict, config, run_id: str | None = None) -> CaseResult:
+    # prepare_isolated_data_copy overwrites from seed every call (persist=False),
+    # so each run, including each --repeat run, starts on a fresh data copy.
+    isolated_path = prepare_isolated_data_copy(config.mcp_server_cwd, run_id=run_id or case["id"])
     if "inject_employee" in case:
         _apply_employee_injection(isolated_path, case["inject_employee"])
     auto_approve = case.get("auto_approve", True)
@@ -162,9 +168,77 @@ def _render_table(results: list[CaseResult]) -> str:
     return "\n".join(lines)
 
 
-async def _dry_run(config) -> None:
+@dataclass
+class RepeatSummary:
+    """One case's outcome across --repeat N runs."""
+
+    case_id: str
+    passes: int
+    runs: int
+    failed_runs: list[tuple[int, list[str]]]  # (1-based run number, reasons)
+
+    @property
+    def all_passed(self) -> bool:
+        return self.passes == self.runs
+
+
+def summarize_repeats(runs_by_case: dict[str, list[CaseResult]]) -> list[RepeatSummary]:
+    """Collapse each case's N CaseResults into passed k/N (insertion order kept)."""
+    summaries = []
+    for case_id, runs in runs_by_case.items():
+        failed = [(i, r.reasons) for i, r in enumerate(runs, start=1) if not r.passed]
+        summaries.append(
+            RepeatSummary(case_id=case_id, passes=len(runs) - len(failed), runs=len(runs), failed_runs=failed)
+        )
+    return summaries
+
+
+def repeat_exit_code(summaries: list[RepeatSummary]) -> int:
+    """pass^k: 0 only if every run of every case passed. A case that passes
+    k-1 of k runs is flaky, and flaky fails the gate."""
+    return 0 if summaries and all(s.all_passed for s in summaries) else 1
+
+
+def _render_repeat_table(summaries: list[RepeatSummary]) -> str:
+    lines = [f"{'ID':<48} RESULT", "-" * 100]
+    for s in summaries:
+        status = "PASS" if s.all_passed else "FAIL"
+        lines.append(f"{s.case_id:<48} {status}  passed {s.passes}/{s.runs}")
+        for run_no, reasons in s.failed_runs:
+            for reason in reasons:
+                lines.append(f"    - run {run_no}: {reason}")
+    lines.append("-" * 100)
+    n_clean = sum(1 for s in summaries if s.all_passed)
+    runs = summaries[0].runs if summaries else 0
+    lines.append(f"{n_clean}/{len(summaries)} cases passed all {runs} runs (pass^{runs})")
+    return "\n".join(lines)
+
+
+def _positive_int(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"--repeat must be >= 1, got {n}")
+    return n
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the HR agent eval harness")
+    parser.add_argument("--dry-run", action="store_true", help="Validate wiring without a paid LLM call")
+    parser.add_argument(
+        "--repeat",
+        type=_positive_int,
+        default=1,
+        metavar="N",
+        help="Run each case N times on a fresh data copy each time; exit non-zero unless all N*cases runs pass",
+    )
+    return parser.parse_args(argv)
+
+
+async def _dry_run(config, repeat: int = 1) -> None:
     cases = _load_cases()
     print(f"[dry-run] loaded {len(cases)} cases from {CASES_PATH}")
+    if repeat > 1:
+        print(f"[dry-run] --repeat {repeat}: a real run would make {len(cases) * repeat} case runs")
     isolated_path = prepare_isolated_data_copy(config.mcp_server_cwd, run_id="dry_run")
     dry_config = replace(config, emp_mcp_data_path=str(isolated_path))
     async with McpClient(dry_config) as client:
@@ -173,21 +247,30 @@ async def _dry_run(config) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the HR agent eval harness")
-    parser.add_argument("--dry-run", action="store_true", help="Validate wiring without a paid LLM call")
-    args = parser.parse_args()
+    args = _parse_args()
 
     config = load_config()
 
     if args.dry_run:
-        asyncio.run(_dry_run(config))
+        asyncio.run(_dry_run(config, repeat=args.repeat))
         sys.exit(0)
 
     cases = _load_cases()
-    results = [asyncio.run(_run_case(case, config)) for case in cases]
-    print(_render_table(results))
 
-    sys.exit(1 if any(not r.passed for r in results) else 0)
+    if args.repeat == 1:  # original single-run behavior, output unchanged
+        results = [asyncio.run(_run_case(case, config)) for case in cases]
+        print(_render_table(results))
+        sys.exit(1 if any(not r.passed for r in results) else 0)
+
+    runs_by_case: dict[str, list[CaseResult]] = {}
+    for case in cases:
+        runs_by_case[case["id"]] = [
+            asyncio.run(_run_case(case, config, run_id=f"{case['id']}.r{i}"))
+            for i in range(1, args.repeat + 1)
+        ]
+    summaries = summarize_repeats(runs_by_case)
+    print(_render_repeat_table(summaries))
+    sys.exit(repeat_exit_code(summaries))
 
 
 if __name__ == "__main__":

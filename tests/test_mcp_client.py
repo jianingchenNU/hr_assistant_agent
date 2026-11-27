@@ -29,8 +29,8 @@ CONFIG = Config(
 
 
 def test_mcp_env_excludes_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-should-not-leak")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-should-not-leak")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-value-must-not-leak")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-value-must-not-leak")
 
     env = _mcp_env(CONFIG)
 
@@ -47,8 +47,8 @@ def test_mcp_env_excludes_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_effective_child_env_has_os_vars_but_no_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reproduces the merge stdio_client does ({**get_default_environment(), **env})
     so the test fails if a future SDK starts inheriting secrets or drops PATH."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-should-not-leak")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-should-not-leak")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-value-must-not-leak")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-value-must-not-leak")
 
     child_env = {**get_default_environment(), **_mcp_env(CONFIG)}
 

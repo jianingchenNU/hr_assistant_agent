@@ -1,6 +1,6 @@
-"""Write gating — confirm before execute for create_employee, update_employee,
-deactivate_employee. Declining makes zero MCP calls; the caller (loop.py)
-never invokes client.call_tool for a declined write.
+"""Write gating — the confirm prompt loop.py calls for every tool not in
+loop.READ_TOOLS (today: create/update/deactivate_employee). Declining makes
+zero MCP calls; loop.py never invokes client.call_tool for a declined write.
 """
 
 from __future__ import annotations
