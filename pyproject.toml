@@ -12,6 +12,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Dense embedding channel for search_policies (POLICY_RETRIEVER=hybrid|dense).
+# ONNX runtime only, no torch. Pinned: the index fingerprint depends on it.
+dense = ["fastembed==0.9.1"]
 
 [build-system]
 requires = ["setuptools>=68"]

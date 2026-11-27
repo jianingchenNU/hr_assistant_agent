@@ -14,6 +14,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from . import embedding, rag
+
 load_dotenv()
 
 RUN_DATA_DIR = Path(__file__).resolve().parent.parent / "_run_data"
@@ -36,6 +38,7 @@ class Config:
     emp_mcp_read_only: bool
     emp_mcp_debug: bool
     hitl_auto_approve: bool
+    policy_retriever: str = rag.DEFAULT_RETRIEVER
 
 
 def load_config() -> Config:
@@ -51,6 +54,18 @@ def load_config() -> Config:
             "Employee MCP server's venv python.exe and repo root."
         )
 
+    policy_retriever = os.environ.get("POLICY_RETRIEVER", rag.DEFAULT_RETRIEVER).strip().lower()
+    try:
+        rag.validate_retriever(policy_retriever)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if rag.needs_dense(policy_retriever):
+        # Fail at startup with an install/download hint; never fall back to tfidf.
+        try:
+            embedding.ensure_dense_available()
+        except embedding.DenseUnavailableError as exc:
+            raise RuntimeError(f"POLICY_RETRIEVER={policy_retriever}: {exc}") from exc
+
     return Config(
         llm_model=os.environ.get("LLM_MODEL", "gpt-4o-mini"),
         mcp_python=os.environ["MCP_PYTHON"],
@@ -60,6 +75,7 @@ def load_config() -> Config:
         emp_mcp_read_only=_bool_env("EMP_MCP_READ_ONLY", True),
         emp_mcp_debug=_bool_env("EMP_MCP_DEBUG", False),
         hitl_auto_approve=_bool_env("HITL_AUTO_APPROVE", False),
+        policy_retriever=policy_retriever,
     )
 
 

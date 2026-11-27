@@ -99,7 +99,7 @@ def test_index_from_before_versioning_is_rebuilt(corpus, capsys) -> None:
 
     index = rag.load_or_build_index(policies, index_path)
 
-    assert "[rag] index schema changed (v1 -> v2), rebuilding index" in capsys.readouterr().err
+    assert f"[rag] index schema changed (v1 -> v{rag.INDEX_SCHEMA_VERSION}), rebuilding index" in capsys.readouterr().err
     assert "submit" in index.vocab and "submitt" not in index.vocab
 
 

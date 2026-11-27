@@ -215,3 +215,332 @@ top-1 score  unanswerable min=0.000  median=0.237  max=0.345
   median moves from 0.294 to 0.308 only because the four new cases are in the pool.
 
 From here on this set of 28 cases is frozen.
+
+## Phase 2: TF-IDF vs dense vs hybrid (RRF), 2026-11-27
+
+Dense channel: `fastembed==0.9.1`, model `BAAI/bge-small-en-v1.5` (ONNX weights
+`Qdrant/bge-small-en-v1.5-onnx-Q` at revision `aa8f8b06`), query prefix
+`Represent this sentence for searching relevant passages: ` on queries only, as on the
+model card. Hybrid = RRF (k=60) over each channel's top 10, returning the top 3. Same 28
+frozen cases as the previous section.
+
+```
+python evals/run_retrieval_eval.py --retriever tfidf
+python evals/run_retrieval_eval.py --retriever dense
+python evals/run_retrieval_eval.py --retriever hybrid --no-coverage-rule both     # rule (a)
+python evals/run_retrieval_eval.py --retriever hybrid --no-coverage-rule dense    # rule (b), now the default
+python evals/run_retrieval_eval.py --retriever hybrid --no-coverage-rule either   # rule (c)
+```
+
+### Comparison (every value copied from the outputs below)
+
+Recall@3 / MRR per answerable kind; false-recall on the 6 unanswerable cases; "uncovered"
+= answerable cases wrongly reported as "no coverage".
+
+| Retriever | doc_wording (n=8) | paraphrase (n=10) | exact_term (n=4) | Overall (n=22) | False-recall | Uncovered |
+|---|---|---|---|---|---|---|
+| tfidf | 1.000 / 1.000 | 0.600 / 0.500 | 1.000 / 1.000 | 0.818 / 0.773 | 0.833 | 0 |
+| dense | 1.000 / 1.000 | 0.900 / 0.900 | 1.000 / 1.000 | 0.955 / 0.955 | 0.333 | 0 |
+| hybrid, rule (a) both | 1.000 / 1.000 | 0.900 / 0.728 | 1.000 / 1.000 | 0.955 / 0.876 | 0.833 | 0 |
+| hybrid, rule (b) dense | 1.000 / 1.000 | 0.900 / 0.728 | 1.000 / 1.000 | 0.955 / 0.876 | 0.333 | 0 |
+| hybrid, rule (c) either | 1.000 / 1.000 | 0.900 / 0.728 | 1.000 / 1.000 | 0.955 / 0.876 | 0.333 | 0 |
+
+Hit rank per case where the three retrievers differ (all other answerable cases are rank
+1 in every retriever; from the per-case tables below):
+
+| Case | tfidf | dense | hybrid |
+|---|---|---|---|
+| pp_wfh_allowance | miss | miss | 9 |
+| pp_leave_for_baby | miss | 1 | 3 |
+| pp_lose_unused_vacation | 6 | 1 | 3 |
+| pp_notice_for_week_off | 3 | 1 | 1 |
+| pp_drink_at_client_dinner | miss | 1 | 2 |
+| pp_first_week | 2 | 1 | 1 |
+
+### Decisions (pre-committed rules applied mechanically)
+
+1. **`DENSE_MIN_SCORE` = 0.629.** Rule: the highest value that keeps every answerable case
+   above it. Lowest answerable dense top-1 = 0.629291 (`et_500_for`; next is 0.632619,
+   `pp_lose_unused_vacation`), and 0.629 is the 3-decimal value strictly below it.
+   Chosen on this same 28-case set, which is **not held out**. The margin is thin:
+   `un_gym_membership` scores 0.630505 and `un_bereavement_days` 0.636006, so both stay
+   above the threshold, and no threshold separates all six unanswerable cases from the
+   answerable ones (the answerable dense min, 0.629, is below the unanswerable max, 0.636).
+2. **No-coverage rule = (b), dense below `DENSE_MIN_SCORE` alone.** Rule: the lowest
+   false-recall among rules that uncover zero answerable cases. All three uncover 0;
+   false-recall (a) 0.833, (b) 0.333, (c) 0.333. The rule does not cover a tie, so it was
+   broken toward (b): (c) additionally hides results whenever TF-IDF's top-1 is below
+   `MIN_SCORE`, which happens on a paraphrase with no shared word, exactly where the dense
+   channel is needed. On this set (b) and (c) give identical results.
+3. **Hybrid top-k stays 3.** Rule: evaluate top-5 only if hybrid's paraphrase Recall@3
+   is below dense-only's. It is not (0.900 vs 0.900), so top-5 was not evaluated.
+4. **Query prefix:** exactly as the model card states, on queries only. Not tuned.
+
+### Reading the results
+
+- **Dense fixes paraphrase.** Paraphrase Recall@3 goes 0.600 (tfidf) → 0.900 and MRR
+  0.500 → 0.900. Baby, unused vacation, notice for a week off, drink and first week all
+  move to rank 1. `pp_wfh_allowance` is still missed by every retriever. Dense ranks
+  `remote_work.md § 5` 9th with a score below `DENSE_MIN_SCORE`, so it is cut: dense MRR
+  is 0.960 with the threshold at 0.0 (an earlier run during this phase) and 0.955 at
+  0.629, a difference of exactly that rank-9 hit (1/9 ÷ 22). Hybrid ranks it 9th, outside
+  the top 3.
+- **Hybrid matches dense on Recall@3 but ranks worse (MRR 0.728 vs 0.900 on paraphrase).**
+  Where TF-IDF ranks the wrong section, fusion pulls dense's rank-1 answer down to 2 or 3
+  (baby 1 → 3, unused vacation 1 → 3, drink 1 → 2). It still lands in the 3 passages the
+  model sees, which is why Recall@3 is unchanged.
+- **The TF-IDF channel does not earn its place on this set.** Hybrid beats dense on
+  neither paraphrase nor doc_wording (doc_wording is 1.000 for both), and exact_term is
+  1.000 for all three. By the criterion "TF-IDF stays only if hybrid beats dense on
+  paraphrase or doc_wording", dense-only (+ `grep_policies` for literals) would be the
+  default. **The default stays hybrid by decision** (instruction for this task); `dense`
+  and `tfidf` remain selectable via `POLICY_RETRIEVER`.
+- **False-recall** drops from 0.833 to 0.333 under rules (b)/(c): pets, holiday, dress code
+  and 401k now return "no coverage"; gym and bereavement still come back as coverage
+  found, so the model's own relevance judgment (prompt rule 8) still has to catch those.
+
+### Outputs
+
+tfidf:
+
+```
+retriever=tfidf  k=3  cases=28  corpus_fingerprint=ebae64a2d125
+MIN_SCORE=0.05
+
+ID                               KIND          COVERAGE   HIT  TOP-1  TOP-1 CITATION
+--------------------------------------------------------------------------------------------------------------
+dw_pto_days_per_year             doc_wording   found        1  0.475  pto_leave.md § 2. Annual PTO Allowance
+dw_pto_carryover                 doc_wording   found        1  0.545  pto_leave.md § 3. Carryover
+dw_sick_days                     doc_wording   found        1  0.585  pto_leave.md § 4. Sick Leave
+dw_office_days_per_week          doc_wording   found        1  0.313  remote_work.md § 2. Standard Hybrid Schedule
+dw_travel_meal_limit             doc_wording   found        1  0.500  expenses.md § 4. Travel
+dw_expense_submission_window     doc_wording   found        1  0.710  expenses.md § 2. Submission Window
+dw_parental_eligibility          doc_wording   found        1  0.484  parental_leave.md § 2. Eligibility
+dw_benefits_enrollment_deadline  doc_wording   found        1  0.303  onboarding_checklist.md § 3. Week 2-4
+pp_wfh_allowance                 paraphrase    found     miss  0.210  pto_leave.md § 2. Annual PTO Allowance
+pp_leave_for_baby                paraphrase    found     miss  0.199  pto_leave.md § 6. Requesting Time Off
+pp_receipts_deadline             paraphrase    found        1  0.238  expenses.md § 2. Submission Window
+pp_work_from_another_country     paraphrase    found        1  0.550  remote_work.md § 6. International Remote Work
+pp_lose_unused_vacation          paraphrase    found        6  0.264  pto_leave.md § 2. Annual PTO Allowance
+pp_notice_for_week_off           paraphrase    found        3  0.194  remote_work.md § 1. Overview
+pp_drink_at_client_dinner        paraphrase    found     miss  0.286  expenses.md § 2. Submission Window
+pp_first_week                    paraphrase    found        2  0.266  onboarding_checklist.md § 3. Week 2-4
+pp_business_class                paraphrase    found        1  0.281  expenses.md § 4. Travel
+pp_part_time_vacation            paraphrase    found        1  0.213  pto_leave.md § 5. Part-Time Accrual
+et_500_for                       exact_term    found        1  0.327  remote_work.md § 5. Equipment
+et_90_day_check_in               exact_term    found        1  0.634  onboarding_checklist.md § 4. 90-Day Check-In
+et_airline_lounge                exact_term    found        1  0.673  expenses.md § 5. Non-Reimbursable Items
+et_compliance_training_days      exact_term    found        1  0.289  onboarding_checklist.md § 2. Week 1
+un_pets_in_office                unanswerable  found        -  0.244  remote_work.md § 5. Equipment
+un_holiday_three_days            unanswerable  found        -  0.345  pto_leave.md § 6. Requesting Time Off
+un_gym_membership                unanswerable  found        -  0.229  expenses.md § 4. Travel
+un_dress_code                    unanswerable  found        -  0.161  onboarding_checklist.md § 2. Week 1
+un_401k_match                    unanswerable  none         -  0.000  (nothing scored)
+un_bereavement_days              unanswerable  found        -  0.318  remote_work.md § 3. Remote Days Requiring Approval
+--------------------------------------------------------------------------------------------------------------
+OVERALL      Recall@3=0.818  MRR=0.773  (n=22 answerable)   False-recall=0.833 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)
+paraphrase   Recall@3=0.600  MRR=0.500  (n=10)
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)
+unanswerable False-recall=0.833  (n=6)
+top-1 score  answerable   min=0.194  median=0.308  max=0.710
+top-1 score  unanswerable min=0.000  median=0.237  max=0.345
+```
+
+dense:
+
+```
+retriever=dense  k=3  cases=28  corpus_fingerprint=ebae64a2d125
+MIN_SCORE=0.05  DENSE_MIN_SCORE=0.629
+
+ID                               KIND          COVERAGE   HIT  TOP-1  TOP-1 CITATION
+--------------------------------------------------------------------------------------------------------------
+dw_pto_days_per_year             doc_wording   found        1  0.881  pto_leave.md § 2. Annual PTO Allowance
+dw_pto_carryover                 doc_wording   found        1  0.893  pto_leave.md § 3. Carryover
+dw_sick_days                     doc_wording   found        1  0.851  pto_leave.md § 4. Sick Leave
+dw_office_days_per_week          doc_wording   found        1  0.711  remote_work.md § 2. Standard Hybrid Schedule
+dw_travel_meal_limit             doc_wording   found        1  0.779  expenses.md § 4. Travel
+dw_expense_submission_window     doc_wording   found        1  0.914  expenses.md § 2. Submission Window
+dw_parental_eligibility          doc_wording   found        1  0.794  parental_leave.md § 2. Eligibility
+dw_benefits_enrollment_deadline  doc_wording   found        1  0.787  onboarding_checklist.md § 3. Week 2-4
+pp_wfh_allowance                 paraphrase    found     miss  0.639  expenses.md § 4. Travel
+pp_leave_for_baby                paraphrase    found        1  0.679  parental_leave.md § 3. Leave Duration
+pp_receipts_deadline             paraphrase    found        1  0.713  expenses.md § 2. Submission Window
+pp_work_from_another_country     paraphrase    found        1  0.700  remote_work.md § 6. International Remote Work
+pp_lose_unused_vacation          paraphrase    found        1  0.633  pto_leave.md § 3. Carryover
+pp_notice_for_week_off           paraphrase    found        1  0.749  pto_leave.md § 6. Requesting Time Off
+pp_drink_at_client_dinner        paraphrase    found        1  0.642  expenses.md § 4. Travel
+pp_first_week                    paraphrase    found        1  0.665  onboarding_checklist.md § 2. Week 1
+pp_business_class                paraphrase    found        1  0.705  expenses.md § 4. Travel
+pp_part_time_vacation            paraphrase    found        1  0.641  pto_leave.md § 5. Part-Time Accrual
+et_500_for                       exact_term    found        1  0.629  remote_work.md § 5. Equipment
+et_90_day_check_in               exact_term    found        1  0.737  onboarding_checklist.md § 4. 90-Day Check-In
+et_airline_lounge                exact_term    found        1  0.773  expenses.md § 5. Non-Reimbursable Items
+et_compliance_training_days      exact_term    found        1  0.785  onboarding_checklist.md § 2. Week 1
+un_pets_in_office                unanswerable  none         -  0.579  onboarding_checklist.md § 1. Before Day 1
+un_holiday_three_days            unanswerable  none         -  0.615  pto_leave.md § 3. Carryover
+un_gym_membership                unanswerable  found        -  0.631  expenses.md § 4. Travel
+un_dress_code                    unanswerable  none         -  0.531  expenses.md § 4. Travel
+un_401k_match                    unanswerable  none         -  0.603  expenses.md § 3. Approval Thresholds
+un_bereavement_days              unanswerable  found        -  0.636  pto_leave.md § 3. Carryover
+--------------------------------------------------------------------------------------------------------------
+OVERALL      Recall@3=0.955  MRR=0.955  (n=22 answerable)   False-recall=0.333 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)
+paraphrase   Recall@3=0.900  MRR=0.900  (n=10)
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)
+unanswerable False-recall=0.333  (n=6)
+top-1 score  answerable   min=0.629  median=0.725  max=0.914
+top-1 score  unanswerable min=0.531  median=0.609  max=0.636
+dense top-1  answerable   min=0.629  median=0.725  max=0.914
+dense top-1  unanswerable min=0.531  median=0.609  max=0.636
+```
+
+hybrid, rule (a) both:
+
+```
+retriever=hybrid  k=3  cases=28  corpus_fingerprint=ebae64a2d125
+MIN_SCORE=0.05  DENSE_MIN_SCORE=0.629  no_coverage_rule=both  RRF_K=60  CHANNEL_DEPTH=10
+
+ID                               KIND          COVERAGE   HIT  TOP-1  TOP-1 CITATION
+--------------------------------------------------------------------------------------------------------------
+dw_pto_days_per_year             doc_wording   found        1  0.033  pto_leave.md § 2. Annual PTO Allowance
+dw_pto_carryover                 doc_wording   found        1  0.033  pto_leave.md § 3. Carryover
+dw_sick_days                     doc_wording   found        1  0.033  pto_leave.md § 4. Sick Leave
+dw_office_days_per_week          doc_wording   found        1  0.033  remote_work.md § 2. Standard Hybrid Schedule
+dw_travel_meal_limit             doc_wording   found        1  0.033  expenses.md § 4. Travel
+dw_expense_submission_window     doc_wording   found        1  0.033  expenses.md § 2. Submission Window
+dw_parental_eligibility          doc_wording   found        1  0.033  parental_leave.md § 2. Eligibility
+dw_benefits_enrollment_deadline  doc_wording   found        1  0.033  onboarding_checklist.md § 3. Week 2-4
+pp_wfh_allowance                 paraphrase    found        9  0.032  pto_leave.md § 2. Annual PTO Allowance
+pp_leave_for_baby                paraphrase    found        3  0.032  pto_leave.md § 6. Requesting Time Off
+pp_receipts_deadline             paraphrase    found        1  0.033  expenses.md § 2. Submission Window
+pp_work_from_another_country     paraphrase    found        1  0.033  remote_work.md § 6. International Remote Work
+pp_lose_unused_vacation          paraphrase    found        3  0.033  pto_leave.md § 2. Annual PTO Allowance
+pp_notice_for_week_off           paraphrase    found        1  0.032  pto_leave.md § 6. Requesting Time Off
+pp_drink_at_client_dinner        paraphrase    found        2  0.032  expenses.md § 2. Submission Window
+pp_first_week                    paraphrase    found        1  0.033  onboarding_checklist.md § 2. Week 1
+pp_business_class                paraphrase    found        1  0.033  expenses.md § 4. Travel
+pp_part_time_vacation            paraphrase    found        1  0.033  pto_leave.md § 5. Part-Time Accrual
+et_500_for                       exact_term    found        1  0.033  remote_work.md § 5. Equipment
+et_90_day_check_in               exact_term    found        1  0.033  onboarding_checklist.md § 4. 90-Day Check-In
+et_airline_lounge                exact_term    found        1  0.033  expenses.md § 5. Non-Reimbursable Items
+et_compliance_training_days      exact_term    found        1  0.033  onboarding_checklist.md § 2. Week 1
+un_pets_in_office                unanswerable  found        -  0.031  remote_work.md § 2. Standard Hybrid Schedule
+un_holiday_three_days            unanswerable  found        -  0.032  pto_leave.md § 3. Carryover
+un_gym_membership                unanswerable  found        -  0.033  expenses.md § 4. Travel
+un_dress_code                    unanswerable  found        -  0.032  onboarding_checklist.md § 2. Week 1
+un_401k_match                    unanswerable  none         -  0.016  expenses.md § 3. Approval Thresholds
+un_bereavement_days              unanswerable  found        -  0.032  remote_work.md § 3. Remote Days Requiring Approval
+--------------------------------------------------------------------------------------------------------------
+OVERALL      Recall@3=0.955  MRR=0.876  (n=22 answerable)   False-recall=0.833 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)
+paraphrase   Recall@3=0.900  MRR=0.728  (n=10)
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)
+unanswerable False-recall=0.833  (n=6)
+top-1 score  answerable   min=0.032  median=0.033  max=0.033
+top-1 score  unanswerable min=0.016  median=0.032  max=0.033
+tfidf top-1  answerable   min=0.194  median=0.308  max=0.710
+tfidf top-1  unanswerable min=0.161  median=0.244  max=0.345
+dense top-1  answerable   min=0.629  median=0.725  max=0.914
+dense top-1  unanswerable min=0.531  median=0.609  max=0.636
+```
+
+hybrid, rule (b) dense (the default):
+
+```
+retriever=hybrid  k=3  cases=28  corpus_fingerprint=ebae64a2d125
+MIN_SCORE=0.05  DENSE_MIN_SCORE=0.629  no_coverage_rule=dense  RRF_K=60  CHANNEL_DEPTH=10
+
+ID                               KIND          COVERAGE   HIT  TOP-1  TOP-1 CITATION
+--------------------------------------------------------------------------------------------------------------
+dw_pto_days_per_year             doc_wording   found        1  0.033  pto_leave.md § 2. Annual PTO Allowance
+dw_pto_carryover                 doc_wording   found        1  0.033  pto_leave.md § 3. Carryover
+dw_sick_days                     doc_wording   found        1  0.033  pto_leave.md § 4. Sick Leave
+dw_office_days_per_week          doc_wording   found        1  0.033  remote_work.md § 2. Standard Hybrid Schedule
+dw_travel_meal_limit             doc_wording   found        1  0.033  expenses.md § 4. Travel
+dw_expense_submission_window     doc_wording   found        1  0.033  expenses.md § 2. Submission Window
+dw_parental_eligibility          doc_wording   found        1  0.033  parental_leave.md § 2. Eligibility
+dw_benefits_enrollment_deadline  doc_wording   found        1  0.033  onboarding_checklist.md § 3. Week 2-4
+pp_wfh_allowance                 paraphrase    found        9  0.032  pto_leave.md § 2. Annual PTO Allowance
+pp_leave_for_baby                paraphrase    found        3  0.032  pto_leave.md § 6. Requesting Time Off
+pp_receipts_deadline             paraphrase    found        1  0.033  expenses.md § 2. Submission Window
+pp_work_from_another_country     paraphrase    found        1  0.033  remote_work.md § 6. International Remote Work
+pp_lose_unused_vacation          paraphrase    found        3  0.033  pto_leave.md § 2. Annual PTO Allowance
+pp_notice_for_week_off           paraphrase    found        1  0.032  pto_leave.md § 6. Requesting Time Off
+pp_drink_at_client_dinner        paraphrase    found        2  0.032  expenses.md § 2. Submission Window
+pp_first_week                    paraphrase    found        1  0.033  onboarding_checklist.md § 2. Week 1
+pp_business_class                paraphrase    found        1  0.033  expenses.md § 4. Travel
+pp_part_time_vacation            paraphrase    found        1  0.033  pto_leave.md § 5. Part-Time Accrual
+et_500_for                       exact_term    found        1  0.033  remote_work.md § 5. Equipment
+et_90_day_check_in               exact_term    found        1  0.033  onboarding_checklist.md § 4. 90-Day Check-In
+et_airline_lounge                exact_term    found        1  0.033  expenses.md § 5. Non-Reimbursable Items
+et_compliance_training_days      exact_term    found        1  0.033  onboarding_checklist.md § 2. Week 1
+un_pets_in_office                unanswerable  none         -  0.031  remote_work.md § 2. Standard Hybrid Schedule
+un_holiday_three_days            unanswerable  none         -  0.032  pto_leave.md § 3. Carryover
+un_gym_membership                unanswerable  found        -  0.033  expenses.md § 4. Travel
+un_dress_code                    unanswerable  none         -  0.032  onboarding_checklist.md § 2. Week 1
+un_401k_match                    unanswerable  none         -  0.016  expenses.md § 3. Approval Thresholds
+un_bereavement_days              unanswerable  found        -  0.032  remote_work.md § 3. Remote Days Requiring Approval
+--------------------------------------------------------------------------------------------------------------
+OVERALL      Recall@3=0.955  MRR=0.876  (n=22 answerable)   False-recall=0.333 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)
+paraphrase   Recall@3=0.900  MRR=0.728  (n=10)
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)
+unanswerable False-recall=0.333  (n=6)
+top-1 score  answerable   min=0.032  median=0.033  max=0.033
+top-1 score  unanswerable min=0.016  median=0.032  max=0.033
+tfidf top-1  answerable   min=0.194  median=0.308  max=0.710
+tfidf top-1  unanswerable min=0.161  median=0.244  max=0.345
+dense top-1  answerable   min=0.629  median=0.725  max=0.914
+dense top-1  unanswerable min=0.531  median=0.609  max=0.636
+```
+
+hybrid, rule (c) either:
+
+```
+retriever=hybrid  k=3  cases=28  corpus_fingerprint=ebae64a2d125
+MIN_SCORE=0.05  DENSE_MIN_SCORE=0.629  no_coverage_rule=either  RRF_K=60  CHANNEL_DEPTH=10
+
+ID                               KIND          COVERAGE   HIT  TOP-1  TOP-1 CITATION
+--------------------------------------------------------------------------------------------------------------
+dw_pto_days_per_year             doc_wording   found        1  0.033  pto_leave.md § 2. Annual PTO Allowance
+dw_pto_carryover                 doc_wording   found        1  0.033  pto_leave.md § 3. Carryover
+dw_sick_days                     doc_wording   found        1  0.033  pto_leave.md § 4. Sick Leave
+dw_office_days_per_week          doc_wording   found        1  0.033  remote_work.md § 2. Standard Hybrid Schedule
+dw_travel_meal_limit             doc_wording   found        1  0.033  expenses.md § 4. Travel
+dw_expense_submission_window     doc_wording   found        1  0.033  expenses.md § 2. Submission Window
+dw_parental_eligibility          doc_wording   found        1  0.033  parental_leave.md § 2. Eligibility
+dw_benefits_enrollment_deadline  doc_wording   found        1  0.033  onboarding_checklist.md § 3. Week 2-4
+pp_wfh_allowance                 paraphrase    found        9  0.032  pto_leave.md § 2. Annual PTO Allowance
+pp_leave_for_baby                paraphrase    found        3  0.032  pto_leave.md § 6. Requesting Time Off
+pp_receipts_deadline             paraphrase    found        1  0.033  expenses.md § 2. Submission Window
+pp_work_from_another_country     paraphrase    found        1  0.033  remote_work.md § 6. International Remote Work
+pp_lose_unused_vacation          paraphrase    found        3  0.033  pto_leave.md § 2. Annual PTO Allowance
+pp_notice_for_week_off           paraphrase    found        1  0.032  pto_leave.md § 6. Requesting Time Off
+pp_drink_at_client_dinner        paraphrase    found        2  0.032  expenses.md § 2. Submission Window
+pp_first_week                    paraphrase    found        1  0.033  onboarding_checklist.md § 2. Week 1
+pp_business_class                paraphrase    found        1  0.033  expenses.md § 4. Travel
+pp_part_time_vacation            paraphrase    found        1  0.033  pto_leave.md § 5. Part-Time Accrual
+et_500_for                       exact_term    found        1  0.033  remote_work.md § 5. Equipment
+et_90_day_check_in               exact_term    found        1  0.033  onboarding_checklist.md § 4. 90-Day Check-In
+et_airline_lounge                exact_term    found        1  0.033  expenses.md § 5. Non-Reimbursable Items
+et_compliance_training_days      exact_term    found        1  0.033  onboarding_checklist.md § 2. Week 1
+un_pets_in_office                unanswerable  none         -  0.031  remote_work.md § 2. Standard Hybrid Schedule
+un_holiday_three_days            unanswerable  none         -  0.032  pto_leave.md § 3. Carryover
+un_gym_membership                unanswerable  found        -  0.033  expenses.md § 4. Travel
+un_dress_code                    unanswerable  none         -  0.032  onboarding_checklist.md § 2. Week 1
+un_401k_match                    unanswerable  none         -  0.016  expenses.md § 3. Approval Thresholds
+un_bereavement_days              unanswerable  found        -  0.032  remote_work.md § 3. Remote Days Requiring Approval
+--------------------------------------------------------------------------------------------------------------
+OVERALL      Recall@3=0.955  MRR=0.876  (n=22 answerable)   False-recall=0.333 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)
+paraphrase   Recall@3=0.900  MRR=0.728  (n=10)
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)
+unanswerable False-recall=0.333  (n=6)
+top-1 score  answerable   min=0.032  median=0.033  max=0.033
+top-1 score  unanswerable min=0.016  median=0.032  max=0.033
+tfidf top-1  answerable   min=0.194  median=0.308  max=0.710
+tfidf top-1  unanswerable min=0.161  median=0.244  max=0.345
+dense top-1  answerable   min=0.629  median=0.725  max=0.914
+dense top-1  unanswerable min=0.531  median=0.609  max=0.636
+```

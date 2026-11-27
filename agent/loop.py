@@ -86,11 +86,12 @@ async def run(
     confirm_write: ConfirmFn | None = None,
     max_steps: int = MAX_STEPS,
     policy_index: rag.Index | None = None,
+    policy_retriever: str = rag.DEFAULT_RETRIEVER,
     policy_top_k: int = rag.DEFAULT_TOP_K,
     policy_min_score: float = rag.MIN_SCORE,
 ) -> AgentResult:
     if policy_index is None:
-        policy_index = rag.load_or_build_index()
+        policy_index = rag.load_policy_index(policy_retriever)
 
     tool_specs = client.tool_specs + [rag.SEARCH_POLICIES_TOOL_SPEC]
 

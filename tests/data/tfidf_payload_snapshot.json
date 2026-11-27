@@ -1,0 +1,604 @@
+{
+ "_note": "search_policies_tool_result(query, index) for every retrieval case, captured from commit 275b9da (TF-IDF only) before the hybrid change.",
+ "payloads": {
+  "How many PTO days do full-time employees get per year?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 2. Annual PTO Allowance",
+     "text": "2. Annual PTO Allowance\n\nFull-time employees receive **20 PTO days per year**, accrued monthly at a rate of 1.67 days per month. PTO can be used for vacation, personal time, or non-medical absence.",
+     "score": 0.475
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 5. Part-Time Accrual",
+     "text": "5. Part-Time Accrual\n\nPart-time employees (working fewer than 30 hours/week) accrue PTO at a rate proportional to hours worked, capped at 10 PTO days per year.",
+     "score": 0.332
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 1. Overview",
+     "text": "1. Overview\n\nThis policy applies to all full-time employees of Acme Inc. Part-time employees accrue PTO on a pro-rated basis (see Section 5).",
+     "score": 0.291
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How many unused PTO days can I carry over?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 3. Carryover",
+     "text": "3. Carryover\n\nEmployees may carry over up to **5 unused PTO days** into the next calendar year. Any unused PTO beyond 5 days is forfeited on December 31, unless local law requires payout.",
+     "score": 0.545
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 4. Sick Leave",
+     "text": "4. Sick Leave\n\nSick leave is separate from PTO. Full-time employees receive **10 paid sick days per year**. Sick leave does not carry over and is not paid out on termination.",
+     "score": 0.211
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 2. Annual PTO Allowance",
+     "text": "2. Annual PTO Allowance\n\nFull-time employees receive **20 PTO days per year**, accrued monthly at a rate of 1.67 days per month. PTO can be used for vacation, personal time, or non-medical absence.",
+     "score": 0.183
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How many paid sick days do full-time employees get?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 4. Sick Leave",
+     "text": "4. Sick Leave\n\nSick leave is separate from PTO. Full-time employees receive **10 paid sick days per year**. Sick leave does not carry over and is not paid out on termination.",
+     "score": 0.585
+    },
+    {
+     "doc_id": "parental_leave",
+     "citation": "parental_leave.md § 2. Eligibility",
+     "text": "2. Eligibility\n\nFull-time employees who have completed **90 days** of continuous employment are eligible for paid parental leave.",
+     "score": 0.309
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 1. Overview",
+     "text": "1. Overview\n\nThis policy applies to all full-time employees of Acme Inc. Part-time employees accrue PTO on a pro-rated basis (see Section 5).",
+     "score": 0.228
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How many days a week must I work from the office?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 2. Standard Hybrid Schedule",
+     "text": "2. Standard Hybrid Schedule\n\nEmployees are expected to work from an Acme office at least **2 days per week** unless approved for fully remote status.",
+     "score": 0.313
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 1. Overview",
+     "text": "1. Overview\n\nAcme supports a hybrid work model. Most roles are eligible for a mix of in-office and remote work, subject to manager and department needs.",
+     "score": 0.265
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 3. Remote Days Requiring Approval",
+     "text": "3. Remote Days Requiring Approval\n\nEmployees who wish to work remotely for **more than 5 days in a calendar month** must get written manager approval in advance. This includes consecutive or non-consecutive remote days.",
+     "score": 0.258
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "What is the daily limit for business travel meals?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 4. Travel",
+     "text": "4. Travel\n\nCoach/economy class airfare is standard for flights under 6 hours. Business travel meals are reimbursed up to **$75 per day**. Alcohol is not reimbursed.",
+     "score": 0.5
+    },
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 1. Overview",
+     "text": "1. Overview\n\nAcme reimburses reasonable, pre-approved business expenses incurred by employees while performing their job duties.",
+     "score": 0.105
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.065
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Within how many days must expense reports be submitted?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 2. Submission Window",
+     "text": "2. Submission Window\n\nExpense reports must be submitted within **30 days** of the expense being incurred. Reports submitted after 60 days will not be reimbursed except by VP-level exception approval.",
+     "score": 0.71
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 3. Remote Days Requiring Approval",
+     "text": "3. Remote Days Requiring Approval\n\nEmployees who wish to work remotely for **more than 5 days in a calendar month** must get written manager approval in advance. This includes consecutive or non-consecutive remote days.",
+     "score": 0.142
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.118
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Who is eligible for paid parental leave?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "parental_leave",
+     "citation": "parental_leave.md § 2. Eligibility",
+     "text": "2. Eligibility\n\nFull-time employees who have completed **90 days** of continuous employment are eligible for paid parental leave.",
+     "score": 0.484
+    },
+    {
+     "doc_id": "parental_leave",
+     "citation": "parental_leave.md § 1. Overview",
+     "text": "1. Overview\n\nAcme provides paid parental leave to eligible employees following the birth, adoption, or foster placement of a child.",
+     "score": 0.451
+    },
+    {
+     "doc_id": "parental_leave",
+     "citation": "parental_leave.md § 3. Leave Duration",
+     "text": "3. Leave Duration\n\nEligible employees receive **12 weeks of fully paid parental leave**, which may be taken continuously or split into two blocks within the first 12 months after the qualifying event.",
+     "score": 0.366
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "When is the benefits enrollment deadline for new hires?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 3. Week 2-4",
+     "text": "3. Week 2-4\n\n- Complete department-specific systems training.\n- Benefits enrollment deadline: **30 days from hire date**.\n- First payroll cycle confirmation with HR.",
+     "score": 0.303
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 1. Before Day 1",
+     "text": "1. Before Day 1\n\n- HR sends offer letter and benefits enrollment link.\n- IT provisions laptop, email account, and Acme MCP/HR system access.\n- Manager assigns an onboarding buddy.",
+     "score": 0.156
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 4. 90-Day Check-In",
+     "text": "4. 90-Day Check-In\n\n- Manager and new hire complete a formal 90-day performance and fit check-in.\n- HR follows up on onboarding survey feedback.",
+     "score": 0.111
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How much is the WFH allowance?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 2. Annual PTO Allowance",
+     "text": "2. Annual PTO Allowance\n\nFull-time employees receive **20 PTO days per year**, accrued monthly at a rate of 1.67 days per month. PTO can be used for vacation, personal time, or non-medical absence.",
+     "score": 0.21
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How long do I get off when I have a baby?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.199
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § (document)",
+     "text": "(document)\n# PTO & Leave Policy\n\nAcme provides paid time off (PTO) and other leave benefits to all employees as described below.",
+     "score": 0.15
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 3. Remote Days Requiring Approval",
+     "text": "3. Remote Days Requiring Approval\n\nEmployees who wish to work remotely for **more than 5 days in a calendar month** must get written manager approval in advance. This includes consecutive or non-consecutive remote days.",
+     "score": 0.134
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "What's the deadline to submit receipts?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 2. Submission Window",
+     "text": "2. Submission Window\n\nExpense reports must be submitted within **30 days** of the expense being incurred. Reports submitted after 60 days will not be reimbursed except by VP-level exception approval.",
+     "score": 0.238
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 3. Week 2-4",
+     "text": "3. Week 2-4\n\n- Complete department-specific systems training.\n- Benefits enrollment deadline: **30 days from hire date**.\n- First payroll cycle confirmation with HR.",
+     "score": 0.195
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.11
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Can I work from another country?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 6. International Remote Work",
+     "text": "6. International Remote Work\n\nWorking remotely from a country other than an employee's country of record requires HR and Legal approval and is capped at **30 days per year** for tax and compliance reasons.",
+     "score": 0.55
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 1. Overview",
+     "text": "1. Overview\n\nAcme supports a hybrid work model. Most roles are eligible for a mix of in-office and remote work, subject to manager and department needs.",
+     "score": 0.206
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 5. Part-Time Accrual",
+     "text": "5. Part-Time Accrual\n\nPart-time employees (working fewer than 30 hours/week) accrue PTO at a rate proportional to hours worked, capped at 10 PTO days per year.",
+     "score": 0.162
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Do I lose vacation days I don't use?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 2. Annual PTO Allowance",
+     "text": "2. Annual PTO Allowance\n\nFull-time employees receive **20 PTO days per year**, accrued monthly at a rate of 1.67 days per month. PTO can be used for vacation, personal time, or non-medical absence.",
+     "score": 0.264
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 3. Remote Days Requiring Approval",
+     "text": "3. Remote Days Requiring Approval\n\nEmployees who wish to work remotely for **more than 5 days in a calendar month** must get written manager approval in advance. This includes consecutive or non-consecutive remote days.",
+     "score": 0.113
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.094
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How far ahead do I need to ask my boss for a week off?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 1. Overview",
+     "text": "1. Overview\n\nAcme supports a hybrid work model. Most roles are eligible for a mix of in-office and remote work, subject to manager and department needs.",
+     "score": 0.194
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § (document)",
+     "text": "(document)\n# PTO & Leave Policy\n\nAcme provides paid time off (PTO) and other leave benefits to all employees as described below.",
+     "score": 0.17
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.148
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Can I expense a drink at a client dinner?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 2. Submission Window",
+     "text": "2. Submission Window\n\nExpense reports must be submitted within **30 days** of the expense being incurred. Reports submitted after 60 days will not be reimbursed except by VP-level exception approval.",
+     "score": 0.286
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 4. Fully Remote Roles",
+     "text": "4. Fully Remote Roles\n\nEngineering and Support roles may be approved for fully remote work at the department head's discretion. Sales and Operations roles are expected to maintain the standard hybrid schedule due to client-facing and on-site requirements.",
+     "score": 0.132
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "What happens in my first week at the company?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 3. Week 2-4",
+     "text": "3. Week 2-4\n\n- Complete department-specific systems training.\n- Benefits enrollment deadline: **30 days from hire date**.\n- First payroll cycle confirmation with HR.",
+     "score": 0.266
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 2. Week 1",
+     "text": "2. Week 1\n\n- Day 1: Office/IT orientation, badge issuance, review of the Employee Handbook.\n- Complete mandatory compliance training (Code of Conduct, Security Awareness) within the first **5 business days**.\n- 1:1 with manager to review 30/60/90-day goals.\n- Meet with onboarding buddy at least twice during week 1.",
+     "score": 0.225
+    },
+    {
+     "doc_id": "parental_leave",
+     "citation": "parental_leave.md § 3. Leave Duration",
+     "text": "3. Leave Duration\n\nEligible employees receive **12 weeks of fully paid parental leave**, which may be taken continuously or split into two blocks within the first 12 months after the qualifying event.",
+     "score": 0.224
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Can I fly business class?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 4. Travel",
+     "text": "4. Travel\n\nCoach/economy class airfare is standard for flights under 6 hours. Business travel meals are reimbursed up to **$75 per day**. Alcohol is not reimbursed.",
+     "score": 0.281
+    },
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 1. Overview",
+     "text": "1. Overview\n\nAcme reimburses reasonable, pre-approved business expenses incurred by employees while performing their job duties.",
+     "score": 0.134
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.083
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Do part-timers get vacation?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 5. Part-Time Accrual",
+     "text": "5. Part-Time Accrual\n\nPart-time employees (working fewer than 30 hours/week) accrue PTO at a rate proportional to hours worked, capped at 10 PTO days per year.",
+     "score": 0.213
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 3. Remote Days Requiring Approval",
+     "text": "3. Remote Days Requiring Approval\n\nEmployees who wish to work remotely for **more than 5 days in a calendar month** must get written manager approval in advance. This includes consecutive or non-consecutive remote days.",
+     "score": 0.134
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 1. Overview",
+     "text": "1. Overview\n\nThis policy applies to all full-time employees of Acme Inc. Part-time employees accrue PTO on a pro-rated basis (see Section 5).",
+     "score": 0.132
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "What is the $500 for?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 5. Equipment",
+     "text": "5. Equipment\n\nAcme provides a laptop and a one-time **$500 home office stipend** for approved remote and hybrid employees.",
+     "score": 0.327
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "What happens at the 90-day check-in?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 4. 90-Day Check-In",
+     "text": "4. 90-Day Check-In\n\n- Manager and new hire complete a formal 90-day performance and fit check-in.\n- HR follows up on onboarding survey feedback.",
+     "score": 0.634
+    },
+    {
+     "doc_id": "parental_leave",
+     "citation": "parental_leave.md § 2. Eligibility",
+     "text": "2. Eligibility\n\nFull-time employees who have completed **90 days** of continuous employment are eligible for paid parental leave.",
+     "score": 0.216
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 2. Week 1",
+     "text": "2. Week 1\n\n- Day 1: Office/IT orientation, badge issuance, review of the Employee Handbook.\n- Complete mandatory compliance training (Code of Conduct, Security Awareness) within the first **5 business days**.\n- 1:1 with manager to review 30/60/90-day goals.\n- Meet with onboarding buddy at least twice during week 1.",
+     "score": 0.144
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Are airline lounge memberships reimbursable?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 5. Non-Reimbursable Items",
+     "text": "5. Non-Reimbursable Items\n\nPersonal entertainment, traffic/parking fines, and airline lounge memberships are not reimbursable.",
+     "score": 0.673
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How many days do I have to complete compliance training?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 2. Week 1",
+     "text": "2. Week 1\n\n- Day 1: Office/IT orientation, badge issuance, review of the Employee Handbook.\n- Complete mandatory compliance training (Code of Conduct, Security Awareness) within the first **5 business days**.\n- 1:1 with manager to review 30/60/90-day goals.\n- Meet with onboarding buddy at least twice during week 1.",
+     "score": 0.289
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 3. Week 2-4",
+     "text": "3. Week 2-4\n\n- Complete department-specific systems training.\n- Benefits enrollment deadline: **30 days from hire date**.\n- First payroll cycle confirmation with HR.",
+     "score": 0.274
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 4. 90-Day Check-In",
+     "text": "4. 90-Day Check-In\n\n- Manager and new hire complete a formal 90-day performance and fit check-in.\n- HR follows up on onboarding survey feedback.",
+     "score": 0.154
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "What's our policy on bringing pets to the office?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 5. Equipment",
+     "text": "5. Equipment\n\nAcme provides a laptop and a one-time **$500 home office stipend** for approved remote and hybrid employees.",
+     "score": 0.244
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 2. Standard Hybrid Schedule",
+     "text": "2. Standard Hybrid Schedule\n\nEmployees are expected to work from an Acme office at least **2 days per week** unless approved for fully remote status.",
+     "score": 0.231
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 1. Overview",
+     "text": "1. Overview\n\nAcme supports a hybrid work model. Most roles are eligible for a mix of in-office and remote work, subject to manager and department needs.",
+     "score": 0.214
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Which holiday gives 3 days off?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.345
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § (document)",
+     "text": "(document)\n# PTO & Leave Policy\n\nAcme provides paid time off (PTO) and other leave benefits to all employees as described below.",
+     "score": 0.211
+    },
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 3. Remote Days Requiring Approval",
+     "text": "3. Remote Days Requiring Approval\n\nEmployees who wish to work remotely for **more than 5 days in a calendar month** must get written manager approval in advance. This includes consecutive or non-consecutive remote days.",
+     "score": 0.185
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "Is my gym membership reimbursed?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 4. Travel",
+     "text": "4. Travel\n\nCoach/economy class airfare is standard for flights under 6 hours. Business travel meals are reimbursed up to **$75 per day**. Alcohol is not reimbursed.",
+     "score": 0.229
+    },
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 5. Non-Reimbursable Items",
+     "text": "5. Non-Reimbursable Items\n\nPersonal entertainment, traffic/parking fines, and airline lounge memberships are not reimbursable.",
+     "score": 0.209
+    },
+    {
+     "doc_id": "expenses",
+     "citation": "expenses.md § 1. Overview",
+     "text": "1. Overview\n\nAcme reimburses reasonable, pre-approved business expenses incurred by employees while performing their job duties.",
+     "score": 0.153
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "What is the dress code?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 2. Week 1",
+     "text": "2. Week 1\n\n- Day 1: Office/IT orientation, badge issuance, review of the Employee Handbook.\n- Complete mandatory compliance training (Code of Conduct, Security Awareness) within the first **5 business days**.\n- 1:1 with manager to review 30/60/90-day goals.\n- Meet with onboarding buddy at least twice during week 1.",
+     "score": 0.161
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  },
+  "How much does the company match on 401k?": {
+   "coverage": "none",
+   "results": [],
+   "instruction": "No passage in the handbook scored as relevant to this query. Tell the user the handbook does not cover this — do not guess or invent a rule."
+  },
+  "How many bereavement days do I get?": {
+   "coverage": "found",
+   "results": [
+    {
+     "doc_id": "remote_work",
+     "citation": "remote_work.md § 3. Remote Days Requiring Approval",
+     "text": "3. Remote Days Requiring Approval\n\nEmployees who wish to work remotely for **more than 5 days in a calendar month** must get written manager approval in advance. This includes consecutive or non-consecutive remote days.",
+     "score": 0.318
+    },
+    {
+     "doc_id": "pto_leave",
+     "citation": "pto_leave.md § 6. Requesting Time Off",
+     "text": "6. Requesting Time Off\n\nPTO requests of 3 or more consecutive days require manager approval at least 2 weeks in advance. Requests of 1-2 days should be submitted at least 3 business days in advance when possible.",
+     "score": 0.094
+    },
+    {
+     "doc_id": "onboarding_checklist",
+     "citation": "onboarding_checklist.md § 2. Week 1",
+     "text": "2. Week 1\n\n- Day 1: Office/IT orientation, badge issuance, review of the Employee Handbook.\n- Complete mandatory compliance training (Code of Conduct, Security Awareness) within the first **5 business days**.\n- 1:1 with manager to review 30/60/90-day goals.\n- Meet with onboarding buddy at least twice during week 1.",
+     "score": 0.082
+    }
+   ],
+   "instruction": "Answer only using these passages. Cite the exact 'citation' string for any claim you make. If none of these passages actually answer the user's question, say the handbook does not cover it instead of guessing."
+  }
+ }
+}

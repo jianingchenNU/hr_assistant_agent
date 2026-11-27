@@ -45,7 +45,9 @@ async def _run_once(prompt: str, *, auto_approve: bool, data_path: str | None) -
 
     async with McpClient(config) as client:
         confirm_write = hitl.make_confirm_fn(auto_approve)
-        result = await run_agent_turn(prompt, client, config.llm_model, confirm_write=confirm_write)
+        result = await run_agent_turn(
+            prompt, client, config.llm_model, confirm_write=confirm_write, policy_retriever=config.policy_retriever
+        )
         for call in result.tool_calls:
             status = "declined" if call.declined else ("error" if call.result_is_error else "ok")
             print(f"[cli] tool call: {call.name}({call.arguments}) [{status}]", file=sys.stderr)

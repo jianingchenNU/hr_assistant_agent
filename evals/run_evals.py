@@ -141,7 +141,13 @@ async def _run_case(case: dict, config, run_id: str | None = None) -> CaseResult
 
     async with McpClient(case_config) as client:
         confirm_write = hitl.make_confirm_fn(auto_approve=True) if auto_approve else _decline_write
-        result = await run_agent_turn(case["prompt"], client, case_config.llm_model, confirm_write=confirm_write)
+        result = await run_agent_turn(
+            case["prompt"],
+            client,
+            case_config.llm_model,
+            confirm_write=confirm_write,
+            policy_retriever=case_config.policy_retriever,
+        )
 
     passed, reasons = _check_case(case, result.tool_calls, result.final_answer, result.errors)
     return CaseResult(

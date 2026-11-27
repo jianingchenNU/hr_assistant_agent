@@ -1,13 +1,16 @@
 """Policy retrieval — load the markdown corpus under policies/, chunk it by
-section, build a small TF-IDF index, and retrieve top-k chunks for a query.
+section, and retrieve the top-k chunks for a query.
 
-No embedding-model dependency: for a handful of short markdown files, a
-pure-Python TF-IDF + cosine-similarity retriever is exact, deterministic,
-and fully offline — citation accuracy matters far more here than retrieval
-sophistication, and a corpus this small doesn't need a vector DB.
+Two channels over the same chunks:
+  - TF-IDF (pure Python): exact on the handbook's own words and literals.
+  - Dense embeddings (agent/embedding.py, optional "dense" extra): matches
+    meaning when the user's words differ from the handbook's.
+POLICY_RETRIEVER picks tfidf, dense, or hybrid (the default), which fuses
+both channels' top CHANNEL_DEPTH with reciprocal rank fusion (RRF).
 
-    python -m agent.rag --rebuild             # (re)build the index from policies/*.md
-    python -m agent.rag --query "PTO days"     # raw top-k retrieval, no LLM call
+    python -m agent.rag --download-model       # one-time, pinned model download
+    python -m agent.rag --rebuild              # (re)build the index from policies/*.md
+    python -m agent.rag --query "PTO days"      # raw top-k retrieval, no LLM call
 """
 
 from __future__ import annotations
@@ -18,8 +21,11 @@ import json
 import math
 import re
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from . import embedding
+from .embedding import Embedder
 
 POLICIES_DIR = Path(__file__).resolve().parent.parent / "policies"
 INDEX_PATH = Path(__file__).resolve().parent.parent / "_run_data" / "policy_index.json"
@@ -28,10 +34,35 @@ INDEX_PATH = Path(__file__).resolve().parent.parent / "_run_data" / "policy_inde
 # corpus: tokenizing, stemming, stopwords, chunking, or the stored format.
 #   1 = before versioning existed (no schema_version field saved)
 #   2 = -ed/-ing stems undouble a final consonant ("submitted" -> "submit")
-INDEX_SCHEMA_VERSION = 2
+#   3 = the index can store dense vectors; the fingerprint covers the embedding model
+INDEX_SCHEMA_VERSION = 3
 
 DEFAULT_TOP_K = 3
-MIN_SCORE = 0.05  # below this, treat retrieval as "no coverage"
+MIN_SCORE = 0.05  # TF-IDF: below this, treat retrieval as "no coverage"
+
+RETRIEVERS = ("hybrid", "tfidf", "dense")
+DEFAULT_RETRIEVER = "hybrid"
+
+# Dense channel threshold (cosine similarity of normalized embeddings), set by
+# the pre-committed rule in Phase 2: the highest value that keeps every
+# answerable case of evals/retrieval_cases.yaml above it. Chosen on that same
+# small dev set, which is NOT held out (see DESIGN.md).
+DENSE_MIN_SCORE = 0.629
+
+RRF_K = 60  # standard RRF constant: score(d) = sum over channels of 1 / (RRF_K + rank)
+CHANNEL_DEPTH = 10  # each channel's top-N that enters the fusion
+
+# When hybrid reports coverage "none":
+#   both   - (a) TF-IDF top-1 < MIN_SCORE AND dense top-1 < DENSE_MIN_SCORE
+#   dense  - (b) dense top-1 < DENSE_MIN_SCORE, whatever TF-IDF says
+#   either - (c) TF-IDF top-1 < MIN_SCORE OR dense top-1 < DENSE_MIN_SCORE
+NO_COVERAGE_RULES = ("both", "dense", "either")
+# Chosen in Phase 2 by the pre-committed rule "lowest false-recall among rules
+# that uncover zero answerable cases" (evals/retrieval_report.md): all three
+# uncover 0; false-recall both=0.833, dense=0.333, either=0.333. Tie broken
+# toward "dense", because "either" also hides results whenever TF-IDF scores
+# low, which is exactly the paraphrase case the dense channel exists for.
+DEFAULT_NO_COVERAGE_RULE = "dense"
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -104,10 +135,18 @@ class RetrievedChunk:
     filename: str
     section: str
     text: str
-    score: float
+    score: float  # the score this result was ranked by (TF-IDF cosine, dense cosine, or RRF)
+    # Per-channel scores for the tool payload: {"rrf", "tfidf", "dense"}, None
+    # for a channel that did not return this chunk. None for plain retrieve().
+    scores: dict[str, float | None] | None = None
 
     def citation(self) -> str:
-        return f"{self.filename} § {self.section}"
+        return format_citation(self.filename, self.section)
+
+
+def format_citation(filename: str, section: str) -> str:
+    """The one citation format, shared by every policy tool."""
+    return f"{filename} § {section}"
 
 
 @dataclass
@@ -118,6 +157,12 @@ class Index:
     vectors: list[dict[int, float]]  # per-chunk sparse tf-idf vector, keyed by vocab index
     fingerprint: str = ""  # index_fingerprint() it was built under; "" = unknown (forces a rebuild on load)
     schema_version: int = 1  # INDEX_SCHEMA_VERSION it was built under; 1 = saved before versioning existed
+    dense_vectors: list[list[float]] | None = None  # normalized chunk embeddings, if built with an embedder
+    embed_model: str | None = None  # embedder_id() that produced dense_vectors
+    # Runtime only (never saved): which mode search_policies uses, and the
+    # embedder that embeds queries for the dense channel.
+    retriever: str = "tfidf"
+    embedder: Embedder | None = field(default=None, repr=False, compare=False)
 
 
 def _split_sections(raw: str) -> list[tuple[str, str]]:
@@ -159,12 +204,25 @@ def corpus_fingerprint(policies_dir: Path = POLICIES_DIR) -> str:
     return h.hexdigest()
 
 
-def index_fingerprint(policies_dir: Path = POLICIES_DIR) -> str:
-    """Everything a saved index depends on: INDEX_SCHEMA_VERSION plus the
-    corpus. A saved index is reused only if this matches exactly, so a
-    tokenizer change (version bump) can't silently serve old stems."""
+def embedder_id(embedder: Embedder | None) -> str | None:
+    """Identifies what produced the stored dense vectors: model name, plus the
+    pinned revision when the embedder has one."""
+    if embedder is None:
+        return None
+    revision = getattr(embedder, "revision", None)
+    return f"{embedder.model_name}@{revision}" if revision else embedder.model_name
+
+
+def index_fingerprint(policies_dir: Path = POLICIES_DIR, embed_model: str | None = None) -> str:
+    """Everything a saved index depends on: INDEX_SCHEMA_VERSION, the
+    embedding model that produced its dense vectors (or none), and the
+    corpus. A saved index is reused only if this matches exactly, so neither a
+    tokenizer change (version bump) nor a model change can silently serve
+    stale vectors. Query-time settings (thresholds, the RRF constant, the
+    query prefix) are not stored in the index, so they are not part of it."""
     h = hashlib.sha256()
     h.update(f"schema={INDEX_SCHEMA_VERSION}\0".encode("utf-8"))
+    h.update(f"dense={embed_model or 'none'}\0".encode("utf-8"))
     h.update(f"corpus={corpus_fingerprint(policies_dir)}\0".encode("utf-8"))
     return h.hexdigest()
 
@@ -190,7 +248,18 @@ def load_corpus(policies_dir: Path = POLICIES_DIR) -> list[Chunk]:
     return chunks
 
 
-def build_index(chunks: list[Chunk]) -> Index:
+def build_index(chunks: list[Chunk], embedder: Embedder | None = None) -> Index:
+    """TF-IDF always; dense vectors too when an embedder is given. Passages
+    are embedded as-is, with no instruction prefix, per the model card."""
+    index = _build_tfidf(chunks)
+    if embedder is not None:
+        index.dense_vectors = [embedding.normalize(v) for v in embedder.embed_documents([c.text for c in chunks])]
+        index.embed_model = embedder_id(embedder)
+        index.embedder = embedder
+    return index
+
+
+def _build_tfidf(chunks: list[Chunk]) -> Index:
     doc_tokens = [_tokenize(c.text) for c in chunks]
 
     vocab: dict[str, int] = {}
@@ -244,6 +313,8 @@ def save_index(index: Index, path: Path = INDEX_PATH) -> None:
         "vectors": [{str(k): v for k, v in vec.items()} for vec in index.vectors],
         "fingerprint": index.fingerprint,
         "schema_version": index.schema_version,
+        "embed_model": index.embed_model,
+        "dense_vectors": index.dense_vectors,
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -260,31 +331,69 @@ def load_index(path: Path = INDEX_PATH) -> Index:
         # Both absent in indexes saved before versioning: "" forces a rebuild.
         fingerprint=payload.get("fingerprint", ""),
         schema_version=payload.get("schema_version", 1),
+        embed_model=payload.get("embed_model"),
+        dense_vectors=payload.get("dense_vectors"),
     )
 
 
-def rebuild_index(policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH) -> Index:
-    index = build_index(load_corpus(policies_dir))
-    index.fingerprint = index_fingerprint(policies_dir)
+def rebuild_index(
+    policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH, embedder: Embedder | None = None
+) -> Index:
+    index = build_index(load_corpus(policies_dir), embedder=embedder)
+    index.fingerprint = index_fingerprint(policies_dir, embedder_id(embedder))
     index.schema_version = INDEX_SCHEMA_VERSION
     save_index(index, index_path)
     return index
 
 
-def load_or_build_index(policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH) -> Index:
+def load_or_build_index(
+    policies_dir: Path = POLICIES_DIR, index_path: Path = INDEX_PATH, embedder: Embedder | None = None
+) -> Index:
     """Reuse the saved index only if its fingerprint matches index_fingerprint()
-    exactly. A different schema version, a changed corpus, or an old index with
-    no fingerprint all rebuild; the stderr line says which."""
+    exactly. A different schema version, embedding model, or corpus, or an old
+    index with no fingerprint, all rebuild; the stderr line says which."""
+    want_model = embedder_id(embedder)
     if index_path.exists():
         index = load_index(index_path)
-        if index.fingerprint and index.fingerprint == index_fingerprint(policies_dir):
+        if index.fingerprint and index.fingerprint == index_fingerprint(policies_dir, want_model):
+            index.embedder = embedder
             return index
         if index.schema_version != INDEX_SCHEMA_VERSION:
             reason = f"index schema changed (v{index.schema_version} -> v{INDEX_SCHEMA_VERSION})"
+        elif index.embed_model != want_model:
+            reason = f"embedding model changed ({index.embed_model or 'none'} -> {want_model or 'none'})"
         else:
             reason = "policy corpus changed"
         print(f"[rag] {reason}, rebuilding index", file=sys.stderr)
-    return rebuild_index(policies_dir, index_path)
+    return rebuild_index(policies_dir, index_path, embedder=embedder)
+
+
+def needs_dense(retriever: str) -> bool:
+    return retriever in ("hybrid", "dense")
+
+
+def validate_retriever(retriever: str) -> str:
+    if retriever not in RETRIEVERS:
+        raise ValueError(f"POLICY_RETRIEVER must be one of {', '.join(RETRIEVERS)}; got {retriever!r}")
+    return retriever
+
+
+def load_policy_index(
+    retriever: str = DEFAULT_RETRIEVER,
+    policies_dir: Path = POLICIES_DIR,
+    index_path: Path = INDEX_PATH,
+    embedder: Embedder | None = None,
+) -> Index:
+    """The index search_policies runs on, for one retriever mode. hybrid and
+    dense need the dense extra and the downloaded model: if either is missing
+    this raises embedding.DenseUnavailableError; it never falls back to tfidf."""
+    validate_retriever(retriever)
+    if needs_dense(retriever) and embedder is None:
+        embedding.ensure_dense_available()
+        embedder = embedding.FastEmbedEmbedder()
+    index = load_or_build_index(policies_dir, index_path, embedder=embedder if needs_dense(retriever) else None)
+    index.retriever = retriever
+    return index
 
 
 def retrieve(
@@ -292,17 +401,134 @@ def retrieve(
 ) -> list[RetrievedChunk]:
     """Top-k chunks for query, scored by cosine similarity. Chunks scoring
     below min_score are dropped — an empty result means "no coverage"."""
+    results: list[RetrievedChunk] = []
+    for i, score in _tfidf_ranking(query, index)[:k]:
+        if score < min_score:
+            continue
+        results.append(_chunk_result(index, i, score))
+    return results
+
+
+def _chunk_result(index: Index, i: int, score: float, scores: dict | None = None) -> RetrievedChunk:
+    c = index.chunks[i]
+    return RetrievedChunk(doc_id=c.doc_id, filename=c.filename, section=c.section, text=c.text, score=score, scores=scores)
+
+
+def _citation_of(index: Index, i: int) -> str:
+    c = index.chunks[i]
+    return format_citation(c.filename, c.section)
+
+
+def _tfidf_ranking(query: str, index: Index) -> list[tuple[int, float]]:
+    """Every chunk, best first (stable sort, so ties keep index order)."""
     query_vec = _tfidf_vector(_tokenize(query), index.vocab, index.idf)
     scored = [(i, _cosine(query_vec, vec)) for i, vec in enumerate(index.vectors)]
     scored.sort(key=lambda pair: pair[1], reverse=True)
+    return scored
 
-    results: list[RetrievedChunk] = []
-    for i, score in scored[:k]:
-        if score < min_score:
-            continue
-        c = index.chunks[i]
-        results.append(RetrievedChunk(doc_id=c.doc_id, filename=c.filename, section=c.section, text=c.text, score=score))
-    return results
+
+def _dense_ranking(query: str, index: Index) -> list[tuple[int, float]]:
+    if index.dense_vectors is None or index.embedder is None:
+        raise embedding.DenseUnavailableError(
+            "This index has no dense channel; load it with load_policy_index('hybrid' or 'dense')."
+        )
+    q = embedding.normalize(index.embedder.embed_query(query))
+    scored = [(i, sum(a * b for a, b in zip(q, vec))) for i, vec in enumerate(index.dense_vectors)]
+    scored.sort(key=lambda pair: pair[1], reverse=True)
+    return scored
+
+
+def rrf_fuse(rankings: list[list[int]], k: int = RRF_K) -> list[tuple[int, float]]:
+    """Reciprocal rank fusion: score(d) = sum over the rankings d appears in of
+    1 / (k + rank), rank 1-based. A chunk in only one ranking still scores.
+    Ties: better best-rank first, then chunk order (deterministic)."""
+    fused: dict[int, float] = {}
+    best: dict[int, int] = {}
+    for ranking in rankings:
+        for rank, i in enumerate(ranking, start=1):
+            fused[i] = fused.get(i, 0.0) + 1.0 / (k + rank)
+            best[i] = min(best.get(i, rank), rank)
+    return sorted(fused.items(), key=lambda kv: (-kv[1], best[kv[0]], kv[0]))
+
+
+@dataclass
+class SearchResult:
+    results: list[RetrievedChunk]  # what search_policies returns: top k, empty when no coverage
+    ranking: list[RetrievedChunk]  # the same ranking up to CHANNEL_DEPTH (for evals), before the coverage cut
+    no_coverage: bool
+    # Raw top-1 per channel before any threshold, as (citation, score); None if
+    # the channel was not used or (TF-IDF) no chunk scored above zero.
+    channel_top1: dict[str, tuple[str, float] | None]
+
+
+def search(
+    query: str,
+    index: Index,
+    k: int = DEFAULT_TOP_K,
+    *,
+    min_score: float = MIN_SCORE,
+    dense_min_score: float | None = None,
+    rule: str = DEFAULT_NO_COVERAGE_RULE,
+) -> SearchResult:
+    """search_policies' retrieval, for the index's retriever mode.
+
+    tfidf  - exactly retrieve(): top k, each chunk cut at min_score.
+    dense  - top k by dense cosine, each chunk cut at dense_min_score.
+    hybrid - RRF over each channel's top CHANNEL_DEPTH; coverage decided by
+             `rule` from the two channels' top-1 scores. No per-chunk cut:
+             RRF scores are ranks, not similarities."""
+    if dense_min_score is None:
+        dense_min_score = DENSE_MIN_SCORE  # read at call time so the module constant stays authoritative
+    if rule not in NO_COVERAGE_RULES:
+        raise ValueError(f"rule must be one of {NO_COVERAGE_RULES}, got {rule!r}")
+    mode = validate_retriever(index.retriever)
+    top1: dict[str, tuple[str, float] | None] = {"tfidf": None, "dense": None}
+
+    tfidf = _tfidf_ranking(query, index) if mode in ("tfidf", "hybrid") else []
+    if tfidf and tfidf[0][1] > 0:
+        top1["tfidf"] = (_citation_of(index, tfidf[0][0]), tfidf[0][1])
+    dense = _dense_ranking(query, index) if mode in ("dense", "hybrid") else []
+    if dense:
+        top1["dense"] = (_citation_of(index, dense[0][0]), dense[0][1])
+
+    if mode == "tfidf":
+        ranking = [
+            _chunk_result(index, i, s, {"rrf": None, "tfidf": round(s, 3), "dense": None})
+            for i, s in tfidf[:CHANNEL_DEPTH]
+            if s >= min_score
+        ]
+        return SearchResult(ranking[:k], ranking, not ranking, top1)
+
+    if mode == "dense":
+        ranking = [
+            _chunk_result(index, i, s, {"rrf": None, "tfidf": None, "dense": round(s, 3)})
+            for i, s in dense[:CHANNEL_DEPTH]
+            if s >= dense_min_score
+        ]
+        return SearchResult(ranking[:k], ranking, not ranking, top1)
+
+    tfidf_top = [(i, s) for i, s in tfidf if s > 0][:CHANNEL_DEPTH]  # a zero score is not a retrieval
+    dense_top = dense[:CHANNEL_DEPTH]
+    tfidf_score = dict(tfidf_top)
+    dense_score = dict(dense_top)
+    fused = rrf_fuse([[i for i, _ in tfidf_top], [i for i, _ in dense_top]])
+    ranking = [
+        _chunk_result(
+            index,
+            i,
+            s,
+            {
+                "rrf": round(s, 4),
+                "tfidf": round(tfidf_score[i], 3) if i in tfidf_score else None,
+                "dense": round(dense_score[i], 3) if i in dense_score else None,
+            },
+        )
+        for i, s in fused[:CHANNEL_DEPTH]
+    ]
+    tfidf_low = (top1["tfidf"][1] if top1["tfidf"] else 0.0) < min_score
+    dense_low = (top1["dense"][1] if top1["dense"] else 0.0) < dense_min_score
+    no_coverage = {"both": tfidf_low and dense_low, "dense": dense_low, "either": tfidf_low or dense_low}[rule]
+    return SearchResult([] if no_coverage else ranking[:k], ranking, no_coverage, top1)
 
 
 SEARCH_POLICIES_TOOL_SPEC = {
@@ -329,11 +555,17 @@ SEARCH_POLICIES_TOOL_SPEC = {
 
 
 def search_policies_tool_result(
-    query: str, index: Index, k: int = DEFAULT_TOP_K, min_score: float = MIN_SCORE
+    query: str,
+    index: Index,
+    k: int = DEFAULT_TOP_K,
+    min_score: float = MIN_SCORE,
+    rule: str = DEFAULT_NO_COVERAGE_RULE,
 ) -> dict:
-    """Run retrieve() and shape it into the JSON payload fed back to the LLM
-    as the search_policies tool result."""
-    results = retrieve(query, index, k=k, min_score=min_score)
+    """Run search() and shape it into the JSON payload fed back to the LLM as
+    the search_policies tool result. Each result's "score" is the per-channel
+    breakdown {"rrf", "tfidf", "dense"} (None where a channel did not return
+    that chunk), so retrieval stays inspectable."""
+    results = search(query, index, k, min_score=min_score, rule=rule).results
     if not results:
         return {
             "coverage": "none",
@@ -350,7 +582,7 @@ def search_policies_tool_result(
                 "doc_id": r.doc_id,
                 "citation": r.citation(),
                 "text": r.text,
-                "score": round(r.score, 3),
+                "score": r.scores,
             }
             for r in results
         ],
@@ -362,30 +594,64 @@ def search_policies_tool_result(
     }
 
 
+def _retriever_from_env() -> str:
+    import os
+
+    return os.environ.get("POLICY_RETRIEVER", DEFAULT_RETRIEVER).strip().lower()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Policy RAG index builder / raw retrieval check")
+    parser.add_argument(
+        "--download-model",
+        action="store_true",
+        help=f"Download the pinned embedding model ({embedding.EMBED_MODEL_REPO}) into _run_data/models and verify it",
+    )
     parser.add_argument("--rebuild", action="store_true", help="(Re)build the policy index from policies/*.md")
     parser.add_argument("--query", default=None, help="Run a raw top-k retrieval for this query (no LLM call)")
+    parser.add_argument(
+        "--retriever",
+        choices=RETRIEVERS,
+        default=None,
+        help=f"Retriever mode (default: $POLICY_RETRIEVER, else {DEFAULT_RETRIEVER})",
+    )
     parser.add_argument("-k", type=int, default=DEFAULT_TOP_K)
     args = parser.parse_args()
 
-    if args.rebuild:
-        index = rebuild_index()
-        n_docs = len({c.doc_id for c in index.chunks})
-        print(
-            f"[rag] rebuilt index: {len(index.chunks)} chunks from {n_docs} docs, "
-            f"vocab={len(index.vocab)} terms -> {INDEX_PATH}",
-            file=sys.stderr,
-        )
-    else:
-        index = load_or_build_index()
+    if args.download_model:
+        path = embedding.download_model()
+        print(f"[rag] model {embedding.EMBED_MODEL_REPO}@{embedding.EMBED_MODEL_REVISION[:8]} verified at {path}", file=sys.stderr)
+        if not (args.rebuild or args.query):
+            return
+
+    retriever = validate_retriever(args.retriever or _retriever_from_env())
+    try:
+        if args.rebuild:
+            embedder = None
+            if needs_dense(retriever):
+                embedding.ensure_dense_available()
+                embedder = embedding.FastEmbedEmbedder()
+            index = rebuild_index(embedder=embedder)
+            index.retriever = retriever
+            n_docs = len({c.doc_id for c in index.chunks})
+            print(
+                f"[rag] rebuilt index ({retriever}): {len(index.chunks)} chunks from {n_docs} docs, "
+                f"vocab={len(index.vocab)} terms, dense={index.embed_model or 'none'} -> {INDEX_PATH}",
+                file=sys.stderr,
+            )
+        else:
+            index = load_policy_index(retriever)
+    except embedding.DenseUnavailableError as exc:
+        print(f"[rag] {exc}", file=sys.stderr)
+        sys.exit(2)
 
     if args.query:
-        results = retrieve(args.query, index, k=args.k)
-        if not results:
-            print("[rag] no coverage: nothing scored above the similarity threshold")
-        for r in results:
-            print(f"[{r.score:.3f}] {r.citation()}")
+        result = search(args.query, index, k=args.k)
+        if result.no_coverage:
+            print(f"[rag] no coverage ({retriever}): nothing cleared the threshold")
+        for r in result.results:
+            scores = "  ".join(f"{name}={'-' if v is None else v}" for name, v in (r.scores or {}).items())
+            print(f"[{scores}] {r.citation()}")
             preview = r.text.replace("\n", " ")[:180]
             print(f"    {preview!r}")
 

@@ -5,7 +5,9 @@ memory from policies/ (the saved _run_data index is not read or written).
 Report-only: always exits 0.
 
     python evals/run_retrieval_eval.py --retriever tfidf
-    python evals/run_retrieval_eval.py --retriever tfidf -k 5
+    python evals/run_retrieval_eval.py --retriever dense
+    python evals/run_retrieval_eval.py --retriever hybrid --no-coverage-rule both
+    python evals/run_retrieval_eval.py --retriever hybrid -k 5
 
 What is measured is what search_policies would actually hand the model:
 a result the tool would drop (e.g. below MIN_SCORE) does not count as a
@@ -20,7 +22,10 @@ Metrics:
                 report "no coverage".
   Top-1 score   min / median / max of the raw top-1 score (before any
                 threshold), answerable vs unanswerable, for judging
-                thresholds.
+                thresholds. For hybrid this is the RRF score; the TF-IDF and
+                dense channels' own top-1 distributions are printed too.
+  Uncovered     answerable cases the retriever wrongly reports as "no
+                coverage" (they count as misses in Recall/MRR as well).
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ class RetrievalOutput:
     no_coverage: bool  # True when the tool would answer coverage: "none"
     top1_raw_citation: str | None  # best chunk before any threshold
     top1_raw_score: float  # its score (0.0 if nothing scored)
+    channel_top1: dict[str, float | None] | None = None  # per-channel raw top-1 (dense/hybrid runs)
 
 
 Retriever = Callable[[str], RetrievalOutput]
@@ -65,6 +71,7 @@ class CaseOutcome:
     no_coverage: bool
     top1_citation: str | None
     top1_score: float
+    channel_top1: dict[str, float | None] | None = None
 
 
 # --- cases ---------------------------------------------------------------------
@@ -115,6 +122,7 @@ def score_case(case: dict, out: RetrievalOutput) -> CaseOutcome:
         no_coverage=out.no_coverage,
         top1_citation=out.top1_raw_citation,
         top1_score=out.top1_raw_score,
+        channel_top1=out.channel_top1,
     )
 
 
@@ -143,6 +151,18 @@ def score_stats(outcomes: list[CaseOutcome]) -> tuple[float, float, float] | Non
     return min(scores), statistics.median(scores), max(scores)
 
 
+def uncovered(outcomes: list[CaseOutcome]) -> int:
+    """Answerable cases reported as "no coverage"."""
+    return sum(1 for o in outcomes if o.kind in ANSWERABLE_KINDS and o.no_coverage)
+
+
+def channel_stats(outcomes: list[CaseOutcome], channel: str) -> tuple[float, float, float] | None:
+    scores = [o.channel_top1[channel] for o in outcomes if o.channel_top1 and o.channel_top1.get(channel) is not None]
+    if not scores:
+        return None
+    return min(scores), statistics.median(scores), max(scores)
+
+
 def summarize(outcomes: list[CaseOutcome], k: int) -> dict:
     answerable = [o for o in outcomes if o.kind in ANSWERABLE_KINDS]
     unanswerable = [o for o in outcomes if o.kind == "unanswerable"]
@@ -154,6 +174,7 @@ def summarize(outcomes: list[CaseOutcome], k: int) -> dict:
             "false_recall": false_recall(unanswerable),
             "n_answerable": len(answerable),
             "n_unanswerable": len(unanswerable),
+            "uncovered_answerable": uncovered(outcomes),
         },
         "by_kind": {
             kind: (
@@ -164,6 +185,11 @@ def summarize(outcomes: list[CaseOutcome], k: int) -> dict:
             for kind, group in by_kind.items()
         },
         "top1_scores": {"answerable": score_stats(answerable), "unanswerable": score_stats(unanswerable)},
+        "channel_top1_scores": {
+            channel: {"answerable": channel_stats(answerable, channel), "unanswerable": channel_stats(unanswerable, channel)}
+            for channel in ("tfidf", "dense")
+            if any(o.channel_top1 and o.channel_top1.get(channel) is not None for o in outcomes)
+        },
     }
 
 
@@ -195,8 +221,42 @@ def make_tfidf_retriever(index: rag.Index) -> Retriever:
     return _retrieve
 
 
-RETRIEVERS: dict[str, Callable[[], Retriever]] = {
-    "tfidf": lambda: make_tfidf_retriever(rag.build_index(rag.load_corpus())),
+def make_search_retriever(index: rag.Index, rule: str = rag.DEFAULT_NO_COVERAGE_RULE) -> Retriever:
+    """Dense / hybrid: calls rag.search() itself, the function search_policies
+    uses, so the eval scores exactly what the tool would return."""
+
+    def _retrieve(query: str) -> RetrievalOutput:
+        res = rag.search(query, index, k=RANK_DEPTH, rule=rule)
+        best = res.ranking[0] if res.ranking else None
+        if index.retriever == "dense":
+            raw = res.channel_top1["dense"]
+            top1_citation, top1_score = (raw[0], raw[1]) if raw else (None, 0.0)
+        else:  # hybrid: the fused top-1, scored by RRF
+            top1_citation, top1_score = (best.citation(), best.score) if best else (None, 0.0)
+        return RetrievalOutput(
+            ranked=[(r.citation(), r.score) for r in res.ranking],
+            no_coverage=res.no_coverage,
+            top1_raw_citation=top1_citation,
+            top1_raw_score=top1_score,
+            channel_top1={ch: (v[1] if v else None) for ch, v in res.channel_top1.items()},
+        )
+
+    return _retrieve
+
+
+def _dense_index(mode: str) -> rag.Index:
+    from agent import embedding
+
+    embedding.ensure_dense_available()
+    index = rag.build_index(rag.load_corpus(), embedder=embedding.FastEmbedEmbedder())
+    index.retriever = mode
+    return index
+
+
+RETRIEVERS: dict[str, Callable[[str], Retriever]] = {
+    "tfidf": lambda rule: make_tfidf_retriever(rag.build_index(rag.load_corpus())),
+    "dense": lambda rule: make_search_retriever(_dense_index("dense"), rule),
+    "hybrid": lambda rule: make_search_retriever(_dense_index("hybrid"), rule),
 }
 
 
@@ -207,10 +267,16 @@ def _fmt(x: float | None) -> str:
     return "n/a" if x is None else f"{x:.3f}"
 
 
-def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int) -> str:
+def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int, rule: str | None = None) -> str:
+    settings = f"MIN_SCORE={rag.MIN_SCORE}"
+    if retriever in ("dense", "hybrid"):
+        settings += f"  DENSE_MIN_SCORE={rag.DENSE_MIN_SCORE}"
+    if retriever == "hybrid":
+        settings += f"  no_coverage_rule={rule}  RRF_K={rag.RRF_K}  CHANNEL_DEPTH={rag.CHANNEL_DEPTH}"
     lines = [
         f"retriever={retriever}  k={k}  cases={len(outcomes)}  "
         f"corpus_fingerprint={rag.corpus_fingerprint()[:12]}",
+        settings,
         "",
         f"{'ID':<32} {'KIND':<13} {'COVERAGE':<9} {'HIT':>4} {'TOP-1':>6}  TOP-1 CITATION",
         "-" * 110,
@@ -226,7 +292,7 @@ def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int
     lines.append(
         f"OVERALL      Recall@{k}={_fmt(ov['recall'])}  MRR={_fmt(ov['mrr'])}  "
         f"(n={ov['n_answerable']} answerable)   False-recall={_fmt(ov['false_recall'])} "
-        f"(n={ov['n_unanswerable']} unanswerable)"
+        f"(n={ov['n_unanswerable']} unanswerable)   Uncovered answerable={ov['uncovered_answerable']}"
     )
     for kind, m in summary["by_kind"].items():
         if kind in ANSWERABLE_KINDS:
@@ -239,6 +305,13 @@ def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int
         else:
             lo, med, hi = stats
             lines.append(f"top-1 score  {group:<12} min={lo:.3f}  median={med:.3f}  max={hi:.3f}")
+    for channel, groups in summary.get("channel_top1_scores", {}).items():
+        for group, stats in groups.items():
+            if stats is None:
+                lines.append(f"{channel + ' top-1':<12} {group:<12} n/a")
+            else:
+                lo, med, hi = stats
+                lines.append(f"{channel + ' top-1':<12} {group:<12} min={lo:.3f}  median={med:.3f}  max={hi:.3f}")
     return "\n".join(lines)
 
 
@@ -246,13 +319,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Retrieval eval for the policy retriever (no LLM, report-only)")
     parser.add_argument("--retriever", choices=sorted(RETRIEVERS), default="tfidf")
     parser.add_argument("-k", type=int, default=3, help="cutoff for Recall@k (default 3, what search_policies returns)")
+    parser.add_argument(
+        "--no-coverage-rule",
+        choices=rag.NO_COVERAGE_RULES,
+        default=rag.DEFAULT_NO_COVERAGE_RULE,
+        help="hybrid only: both = (a), dense = (b), either = (c); see agent/rag.py",
+    )
     args = parser.parse_args(argv)
     if args.k < 1:
         parser.error("-k must be >= 1")
 
     cases = load_cases()
-    outcomes, summary = evaluate(cases, RETRIEVERS[args.retriever](), args.k)
-    print(render(outcomes, summary, retriever=args.retriever, k=args.k))
+    outcomes, summary = evaluate(cases, RETRIEVERS[args.retriever](args.no_coverage_rule), args.k)
+    rule = args.no_coverage_rule if args.retriever == "hybrid" else None
+    print(render(outcomes, summary, retriever=args.retriever, k=args.k, rule=rule))
     return 0  # report-only for now
 
 
