@@ -22,6 +22,8 @@ Answers cite `filename § section heading`, e.g. `pto_leave.md § 2. Annual PTO 
 
 ## Rebuilding the index
 
+Not required after editing a policy file: the saved index stores a fingerprint of every indexed `.md` file here (this README excluded) and rebuilds itself automatically on the next load when any of them is added, removed or changed. To force a rebuild anyway:
+
 ```
 python -m agent.rag --rebuild
 ```

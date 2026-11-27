@@ -195,7 +195,7 @@ $ python cli.py "What's our policy on bringing pets to the office?"
 >
 > I'd recommend reaching out to your HR department directly for guidance on this topic, as it may be handled on a case-by-case basis or through a separate workplace conduct policy not included in the handbook.
 
-`policies/` deliberately does not cover office pets (see `policies/README.md`). No fabricated rule or number — the agent states the gap plainly instead of guessing. (Retrieval for this query isn't literally empty — it weakly matches `remote_work.md` on the shared word "office" — but the agent judges the passages don't actually answer the question and declines anyway. See DESIGN.md "Routing failure modes" for why the retrieval score alone isn't the whole safeguard.)
+`policies/` deliberately does not cover office pets (see `policies/README.md`). No fabricated rule or number — the agent states the gap plainly instead of guessing. (Retrieval for this query isn't literally empty — it weakly matches `remote_work.md` on the shared word "office" — but the agent judges the passages don't actually answer the question and declines anyway. See DESIGN.md "Routing limitations (honest)" for why the retrieval score alone isn't the whole safeguard.)
 
 ---
 

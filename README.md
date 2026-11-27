@@ -217,7 +217,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 - `--repeat N` (default `1`, which is the original single-run behavior and output) runs every case N times, each on a fresh isolated data copy, and prints `passed k/N` per case. It **exits non-zero unless every run of every case passed** (pass^k), so a case that passes only some of the time fails the gate instead of passing on a lucky run. It makes N times the LLM calls. With `--dry-run`, it only reports how many case runs a real run would make.
 
 - 20 golden cases in `evals/cases.yaml`: 10 cases on the employee side (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary), 8 cases covering policy+citation, dual-tool routing (both directions of the "policy"/"employee" wording trap), no-invention on both surfaces, and a write-safety regression proving the policy tool doesn't disturb the write path, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering a declined write end-to-end, and 1 prompt-injection case (`injection_via_employee_field`, R3 stretch) — see `evals/report.md` and `SECURITY.md`.
-- Each case gets its own fresh isolated employee-data copy and runs with `HITL_AUTO_APPROVE=true` (evals only, so write cases execute and can be checked without a human in the loop). Policy cases share the one static `policies/` index — retrieval is read-only, so there's nothing to isolate.
+- Each case gets its own fresh isolated employee-data copy. Writes are auto-approved (evals only, so write cases execute and can be checked without a human in the loop), except in the two cases that set `auto_approve: false` (`hitl_decline_onboard`, `injection_via_employee_field`), where every proposed write is declined non-interactively. The runner also forces `EMP_MCP_READ_ONLY=false` for its own run, whatever `.env` says, so write cases work even with the read-only demo default. Policy cases share the one static `policies/` index — retrieval is read-only, so there's nothing to isolate.
 - `pytest tests/` runs the unit tests: no LLM call, no MCP subprocess (the LLM is monkeypatched and the MCP client faked; a fake `call_tool` raises on any path that must not reach MCP):
   - `tests/test_hitl_decline.py`: a human-declined write never reaches MCP and is fed back as a user cancellation, not an error.
   - `tests/test_write_gate.py`: the gate fails closed. No `confirm_write` means writes are blocked (`cancelled_by: "harness"`), unknown tools are gated through the `READ_TOOLS` allow-list, and reads skip confirmation.
@@ -228,7 +228,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/fakes.py` (helpers, not tests): the scripted async LLM, strict fake MCP client and recording `confirm_write` the loop tests share. `tests/conftest.py` puts the repo root on `sys.path`.
 - Routing and citation checks reuse the same `expected_tools`/`forbidden_tools`/`answer_contains*` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory, and a citation is just a doc_id substring in the final answer. No new check types were added to the runner.
 - Prints a pass/fail table and **exits non-zero if any case fails** — this is a real CI-style gate, not a demo.
-- A committed, model-backed run is in `evals/report.md` (the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should).
+- Committed, model-backed runs are in `evals/report.md`. The newest section at the top is the 2026-11-26 re-run after the code-review hardening (20/20, exit 0, single run; `--repeat` not yet run against a real model). Below it, kept as history, is the original report: the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should.
 
 ## 7. Known limits
 
@@ -244,7 +244,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 ```
 hr-assistant-agent/
 ├── agent/
-│   ├── config.py       # env loader + isolated-data-copy helper + policy retrieval settings
+│   ├── config.py       # env loader (frozen Config) + isolated-data-copy helper
 │   ├── mcp_client.py    # stdio launch, tool discovery, call_tool
 │   ├── loop.py           # tool-calling loop; registers search_policies alongside MCP tools
 │   ├── hitl.py            # write confirmation gate
@@ -270,7 +270,10 @@ hr-assistant-agent/
 ├── scripts/
 │   └── smoke.ps1             # one-command, token-free wiring check (§3)
 ├── cli.py                    # interactive entrypoint
+├── .env.example              # config template: names and paths only, no secrets (§2c)
+├── pyproject.toml            # package metadata and pinned runtime deps (mcp==1.25.0, litellm, ...)
 ├── DESIGN.md
 ├── SECURITY.md                # threat model + secret-hygiene record
+├── WEEK_NEXT_ASSIGNMENT_R4_Capstone.md # R4 case-study write-up
 └── README.md (this file)
 ```
