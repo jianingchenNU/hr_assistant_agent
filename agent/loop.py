@@ -58,6 +58,18 @@ HARNESS_BLOCKED_PAYLOAD = {
 
 MAX_STEPS = 6
 
+# grep_policies is for verifying a literal or confirming absence, not for
+# re-searching; the cap is enforced here, in code, not just asked of the model.
+MAX_GREP_CALLS = 2
+GREP_LIMIT_PAYLOAD = {
+    "error": "GREP_LIMIT_REACHED",
+    "detail": f"At most {MAX_GREP_CALLS} grep_policies calls per question. Answer from what you have.",
+}
+
+# Handled locally in this loop, never sent to MCP.
+POLICY_TOOL_SPECS = [rag.SEARCH_POLICIES_TOOL_SPEC, rag.GREP_POLICIES_TOOL_SPEC]
+POLICY_TOOL_NAMES = frozenset(spec["function"]["name"] for spec in POLICY_TOOL_SPECS)
+
 
 @dataclass
 class ToolCall:
@@ -93,7 +105,9 @@ async def run(
     if policy_index is None:
         policy_index = rag.load_policy_index(policy_retriever)
 
-    tool_specs = client.tool_specs + [rag.SEARCH_POLICIES_TOOL_SPEC]
+    # Each policy tool exactly once: an MCP tool with the same name is dropped
+    # rather than allowed to shadow (or duplicate) a local policy tool.
+    tool_specs = [s for s in client.tool_specs if s["function"]["name"] not in POLICY_TOOL_NAMES] + POLICY_TOOL_SPECS
 
     messages: list[dict] = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -101,6 +115,7 @@ async def run(
     ]
     trajectory: list[ToolCall] = []
     errors: list[str] = []
+    grep_calls = 0
 
     for _ in range(max_steps):
         response = await litellm.acompletion(model=model, messages=messages, tools=tool_specs, temperature=0)
@@ -144,6 +159,21 @@ async def run(
                     args.get("query", ""), policy_index, k=policy_top_k, min_score=policy_min_score
                 )
                 trajectory.append(ToolCall(name=name, arguments=args, result_is_error=False))
+                messages.append(_tool_result_message(call.id, result))
+                continue
+
+            if name == "grep_policies":
+                # Local like search_policies: never reaches confirm_write or MCP.
+                grep_calls += 1
+                if grep_calls > MAX_GREP_CALLS:
+                    result = GREP_LIMIT_PAYLOAD
+                else:
+                    # Only a real JSON true turns regex on; "yes", 1, etc. stay literal.
+                    result = rag.grep_policies(args.get("pattern", ""), regex=args.get("regex") is True)
+                is_error = "error" in result
+                trajectory.append(ToolCall(name=name, arguments=args, result_is_error=is_error))
+                if is_error:
+                    errors.append(f"{name}: {result['error']}")
                 messages.append(_tool_result_message(call.id, result))
                 continue
 

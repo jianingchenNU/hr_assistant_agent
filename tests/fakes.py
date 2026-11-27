@@ -64,11 +64,13 @@ class ScriptedLLM:
     def __init__(self, turns: list[FakeResponse]) -> None:
         self._turns = list(turns)
         self.calls: list[list[dict]] = []
+        self.tools_seen: list[list[dict]] = []  # the tool specs offered on each turn
 
     async def __call__(self, *, model, messages, tools, temperature):
         assert temperature == 0
         # Snapshot: the loop keeps appending to the same list object.
         self.calls.append(list(messages))
+        self.tools_seen.append(list(tools))
         if not self._turns:
             raise AssertionError("ScriptedLLM ran out of scripted turns")
         return self._turns.pop(0)
