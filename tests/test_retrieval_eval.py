@@ -163,7 +163,10 @@ def test_committed_cases_are_valid_and_cite_real_sections() -> None:
     cases = rre.load_cases()
     real = {c.filename + " § " + c.section for c in rag.load_corpus()}
     assert {c["kind"] for c in cases} == set(rre.KINDS)
-    assert len(cases) == 24
+    # 24 frozen at Phase 0, plus 4 exact_term cases added after Phase 1.
+    assert len(cases) == 28
+    counts = {kind: sum(1 for c in cases if c["kind"] == kind) for kind in rre.KINDS}
+    assert counts == {"doc_wording": 8, "paraphrase": 10, "exact_term": 4, "unanswerable": 6}
     for case in cases:
         for citation in case.get("expected_citations", []):
             assert citation in real, f"{case['id']}: {citation!r} is not a section in policies/"

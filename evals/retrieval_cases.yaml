@@ -10,6 +10,9 @@
 #   query               the user's question, verbatim
 #   kind                doc_wording  - uses the handbook's own words
 #                       paraphrase   - answerable, but in the user's words
+#                       exact_term   - answerable, and the query carries a literal from the
+#                                      handbook (an amount, a named item, a section term).
+#                                      Added after Phase 1; not part of the Phase 0 baseline.
 #                       unanswerable - the handbook does not answer it
 #   expected_citations  answerable kinds only: exact "filename § section"
 #                       strings (RetrievedChunk.citation()); a hit on ANY one
@@ -113,6 +116,28 @@
   query: "Do part-timers get vacation?"
   # § 5 has the accrual rule and cap; § 1 also says part-timers accrue PTO pro-rated.
   expected_citations: ["pto_leave.md § 5. Part-Time Accrual", "pto_leave.md § 1. Overview"]
+
+# --- exact_term (added after Phase 1) -------------------------------------------
+
+- id: et_500_for
+  kind: exact_term
+  query: "What is the $500 for?"
+  expected_citations: ["remote_work.md § 5. Equipment"]
+
+- id: et_90_day_check_in
+  kind: exact_term
+  query: "What happens at the 90-day check-in?"
+  expected_citations: ["onboarding_checklist.md § 4. 90-Day Check-In"]
+
+- id: et_airline_lounge
+  kind: exact_term
+  query: "Are airline lounge memberships reimbursable?"
+  expected_citations: ["expenses.md § 5. Non-Reimbursable Items"]
+
+- id: et_compliance_training_days
+  kind: exact_term
+  query: "How many days do I have to complete compliance training?"
+  expected_citations: ["onboarding_checklist.md § 2. Week 1"]
 
 # --- unanswerable ----------------------------------------------------------------
 

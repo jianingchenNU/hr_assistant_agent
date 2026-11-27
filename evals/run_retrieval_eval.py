@@ -39,8 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import rag  # noqa: E402
 
 CASES_PATH = Path(__file__).parent / "retrieval_cases.yaml"
-KINDS = ("doc_wording", "paraphrase", "unanswerable")
-ANSWERABLE_KINDS = ("doc_wording", "paraphrase")
+KINDS = ("doc_wording", "paraphrase", "exact_term", "unanswerable")
+ANSWERABLE_KINDS = ("doc_wording", "paraphrase", "exact_term")
 RANK_DEPTH = 10  # MRR looks this deep; a first hit below it scores 0
 
 
