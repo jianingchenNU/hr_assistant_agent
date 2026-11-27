@@ -11,6 +11,11 @@ both channels' top CHANNEL_DEPTH with reciprocal rank fusion (RRF).
     python -m agent.rag --download-model       # one-time, pinned model download
     python -m agent.rag --rebuild              # (re)build the index from policies/*.md
     python -m agent.rag --query "PTO days"      # raw top-k retrieval, no LLM call
+    python -m agent.rag --grep '$75'            # exact text search (grep_policies), no LLM call
+
+grep_policies is the second policy tool: search_policies FINDS passages from
+the user's wording; grep_policies VERIFIES a literal the model already has,
+or confirms the handbook never mentions a concept.
 """
 
 from __future__ import annotations
@@ -600,6 +605,114 @@ def _retriever_from_env() -> str:
     return os.environ.get("POLICY_RETRIEVER", DEFAULT_RETRIEVER).strip().lower()
 
 
+MAX_GREP_PATTERN_LEN = 100
+MAX_GREP_HITS = 20
+
+
+def _invalid_pattern(detail: str) -> dict:
+    return {
+        "error": "INVALID_PATTERN",
+        "detail": detail,
+        "instruction": f"Re-issue grep_policies with a non-empty pattern of at most {MAX_GREP_PATTERN_LEN} characters.",
+    }
+
+
+def grep_policies(pattern: str, regex: bool = False, policies_dir: Path = POLICIES_DIR) -> dict:
+    """Exact text search over the indexed policy files, as the grep_policies tool.
+
+    Pure Python (no shell, no subprocess). Literal unless regex=True; always
+    case-insensitive. Searches exactly _corpus_files() (README excluded),
+    read fresh from disk on every call (no index), line by line over each
+    section's heading line and body lines from _split_sections(). Each hit
+    carries the same citation string search_policies uses for that section.
+    At most MAX_GREP_HITS hits; more sets "truncated": true.
+    """
+    if not isinstance(pattern, str) or not pattern.strip():
+        return _invalid_pattern("pattern must be a non-empty string")
+    if len(pattern) > MAX_GREP_PATTERN_LEN:
+        return _invalid_pattern(f"pattern is {len(pattern)} characters; the limit is {MAX_GREP_PATTERN_LEN}")
+    try:
+        compiled = re.compile(pattern if regex else re.escape(pattern), re.IGNORECASE)
+    except re.error as exc:
+        return _invalid_pattern(f"invalid regular expression: {exc}")
+
+    hits: list[dict] = []
+    truncated = False
+    for path in _corpus_files(policies_dir):
+        for heading, body in _split_sections(path.read_text(encoding="utf-8")):
+            citation = format_citation(path.name, heading)
+            heading_lines = [] if heading == "(document)" else [heading]
+            for line in heading_lines + body.splitlines():
+                stripped = line.strip()
+                if not stripped or not compiled.search(stripped):
+                    continue
+                if len(hits) == MAX_GREP_HITS:
+                    truncated = True
+                    break
+                hits.append({"citation": citation, "line": stripped})
+            if truncated:
+                break
+        if truncated:
+            break
+
+    if not hits:
+        return {
+            "coverage": "none",
+            "pattern": pattern,
+            "regex": bool(regex),
+            "hits": [],
+            "truncated": False,
+            "instruction": (
+                "No line in the handbook matches this text. If this was the key concept, say the "
+                "handbook does not cover it; do not guess."
+            ),
+        }
+    return {
+        "coverage": "found",
+        "pattern": pattern,
+        "regex": bool(regex),
+        "hits": hits,
+        "truncated": truncated,
+        "instruction": (
+            "Each hit is a handbook line that contains this text verbatim. Cite the exact 'citation' "
+            "string for any claim you make. A matching line proves the text appears, not that it "
+            "answers the user's question; judge that from the line itself."
+        ),
+    }
+
+
+GREP_POLICIES_TOOL_SPEC = {
+    "type": "function",
+    "function": {
+        "name": "grep_policies",
+        "description": (
+            "Exact text search over the policy handbook. Use ONLY when you already have a literal "
+            "string that will appear verbatim in the handbook: a term or value copied from a "
+            "search_policies passage, or an amount, name or quoted term the user gave. Also use it "
+            "to confirm the handbook does not mention a key concept before saying it is not "
+            "covered; search for the concept (e.g. 'holiday'), not for a number. Do NOT use it "
+            "with a paraphrase of the user's question; use search_policies for that. "
+            "Case-insensitive and literal unless regex is true."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": f"The exact text to find (at most {MAX_GREP_PATTERN_LEN} characters)",
+                },
+                "regex": {
+                    "type": "boolean",
+                    "description": "Treat pattern as a regular expression instead of literal text",
+                    "default": False,
+                },
+            },
+            "required": ["pattern"],
+        },
+    },
+}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Policy RAG index builder / raw retrieval check")
     parser.add_argument(
@@ -609,6 +722,8 @@ def main() -> None:
     )
     parser.add_argument("--rebuild", action="store_true", help="(Re)build the policy index from policies/*.md")
     parser.add_argument("--query", default=None, help="Run a raw top-k retrieval for this query (no LLM call)")
+    parser.add_argument("--grep", default=None, help="Exact text search over the handbook (grep_policies), no index")
+    parser.add_argument("--regex", action="store_true", help="With --grep: treat the pattern as a regular expression")
     parser.add_argument(
         "--retriever",
         choices=RETRIEVERS,
@@ -617,6 +732,11 @@ def main() -> None:
     )
     parser.add_argument("-k", type=int, default=DEFAULT_TOP_K)
     args = parser.parse_args()
+
+    if args.grep is not None:
+        print(json.dumps(grep_policies(args.grep, regex=args.regex), ensure_ascii=False, indent=2))
+        if not (args.download_model or args.rebuild or args.query):
+            return
 
     if args.download_model:
         path = embedding.download_model()
