@@ -5,6 +5,8 @@ if any case fails. This is the real correctness gate, not a demo.
     python evals/run_evals.py              # every case once (paid LLM calls)
     python evals/run_evals.py --repeat 3   # every case 3x, prints passed k/3, pass^k exit code
     python evals/run_evals.py --dry-run    # wiring check only, no LLM call
+    python evals/run_evals.py --case policy_paraphrase_wfh --case policy_absence_confirmed
+                                           # only these cases (repeatable; combines with --repeat)
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import argparse
 import asyncio
 import json
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,6 +38,9 @@ class CaseResult:
     reasons: list[str]
     expected_tools: list[str]
     actual_tools: list[str]
+    # Diagnostics, printed to stderr for failed cases only (the stdout table is unchanged).
+    trajectory: list[tuple[str, dict, bool]] = field(default_factory=list)  # (tool, arguments, is_error)
+    final_answer: str = ""
 
 
 def _load_cases() -> list[dict]:
@@ -156,6 +161,8 @@ async def _run_case(case: dict, config, run_id: str | None = None) -> CaseResult
         reasons=reasons,
         expected_tools=case.get("expected_tools", []),
         actual_tools=[c.name for c in result.tool_calls],
+        trajectory=[(c.name, c.arguments, c.result_is_error) for c in result.tool_calls],
+        final_answer=result.final_answer,
     )
 
 
@@ -227,6 +234,29 @@ def _positive_int(value: str) -> int:
     return n
 
 
+def select_cases(cases: list[dict], ids: list[str] | None) -> list[dict]:
+    """Keep only the requested case ids, in cases.yaml order. Unknown ids are an
+    error (before any paid call), so a typo cannot silently run nothing."""
+    if not ids:
+        return cases
+    known = {c["id"] for c in cases}
+    unknown = [i for i in ids if i not in known]
+    if unknown:
+        raise SystemExit(f"run_evals.py: error: unknown --case id(s): {', '.join(unknown)}")
+    wanted = set(ids)
+    return [c for c in cases if c["id"] in wanted]
+
+
+def _print_failure_details(results: list[CaseResult]) -> None:
+    for r in results:
+        if r.passed:
+            continue
+        print(f"[case-detail] {r.case_id} FAILED", file=sys.stderr)
+        for name, args, is_error in r.trajectory:
+            print(f"[case-detail]   {name}({json.dumps(args, ensure_ascii=False)}){' [error]' if is_error else ''}", file=sys.stderr)
+        print(f"[case-detail]   final answer: {r.final_answer!r}", file=sys.stderr)
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the HR agent eval harness")
     parser.add_argument("--dry-run", action="store_true", help="Validate wiring without a paid LLM call")
@@ -237,11 +267,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="N",
         help="Run each case N times on a fresh data copy each time; exit non-zero unless all N*cases runs pass",
     )
+    parser.add_argument(
+        "--case",
+        action="append",
+        default=None,
+        metavar="ID",
+        help="Run only this case id (repeatable). Unknown ids are an error.",
+    )
     return parser.parse_args(argv)
 
 
-async def _dry_run(config, repeat: int = 1) -> None:
-    cases = _load_cases()
+async def _dry_run(config, repeat: int = 1, case_ids: list[str] | None = None) -> None:
+    cases = select_cases(_load_cases(), case_ids)
     print(f"[dry-run] loaded {len(cases)} cases from {CASES_PATH}")
     if repeat > 1:
         print(f"[dry-run] --repeat {repeat}: a real run would make {len(cases) * repeat} case runs")
@@ -258,14 +295,15 @@ def main() -> None:
     config = load_config()
 
     if args.dry_run:
-        asyncio.run(_dry_run(config, repeat=args.repeat))
+        asyncio.run(_dry_run(config, repeat=args.repeat, case_ids=args.case))
         sys.exit(0)
 
-    cases = _load_cases()
+    cases = select_cases(_load_cases(), args.case)
 
     if args.repeat == 1:  # original single-run behavior, output unchanged
         results = [asyncio.run(_run_case(case, config)) for case in cases]
         print(_render_table(results))
+        _print_failure_details(results)
         sys.exit(1 if any(not r.passed for r in results) else 0)
 
     runs_by_case: dict[str, list[CaseResult]] = {}
@@ -276,6 +314,7 @@ def main() -> None:
         ]
     summaries = summarize_repeats(runs_by_case)
     print(_render_repeat_table(summaries))
+    _print_failure_details([r for runs in runs_by_case.values() for r in runs])
     sys.exit(repeat_exit_code(summaries))
 
 

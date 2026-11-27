@@ -544,3 +544,48 @@ tfidf top-1  unanswerable min=0.161  median=0.244  max=0.345
 dense top-1  answerable   min=0.629  median=0.725  max=0.914
 dense top-1  unanswerable min=0.531  median=0.609  max=0.636
 ```
+
+## Probe: number and negation queries (not part of the frozen set), 2026-11-27
+
+Six extra queries whose answer hinges on a number or a negation, written after the
+Phase 2 decisions to test the reasons usually given for not relying on embeddings
+alone. They are **not** in `evals/retrieval_cases.yaml`, were not used for any decision
+above, and are too few to be a metric.
+
+```
+python evals/probe_literals.py
+```
+
+```
+QUERY                                           tfidf  dense  d-raw  d-top1 hybrid
+  rank of the expected section in what each retriever returns (top 10; - = not returned).
+  d-raw = dense rank with no threshold cut; d-top1 = dense top-1 score (DENSE_MIN_SCORE = 0.629).
+What is the $75 limit for?                          1      -      1   0.602      1   expected: expenses.md § 4. Travel
+What needs approval above $1,000?                   1      1      1   0.712      1   expected: expenses.md § 3. Approval Thresholds
+What is the $100 threshold?                         1      1      1   0.673      1   expected: expenses.md § 3. Approval Thresholds
+What is capped at 30 days per year?                 1      1      1   0.686      1   expected: remote_work.md § 6. International Remote Work
+What is not reimbursable?                           1      1      1   0.757      1   expected: expenses.md § 5. Non-Reimbursable Items
+Which expenses do not need manager approval?        1      1      1   0.777      1   expected: expenses.md § 3. Approval Thresholds
+```
+
+Hybrid coverage for the first probe under each no-coverage rule (same code, called
+directly; `rule` is the only argument that changes):
+
+```
+python -c "from agent import rag; idx = rag.load_policy_index('hybrid'); print(rag.search_policies_tool_result('What is the $75 limit for?', idx, rule=RULE)['coverage'])"
+rule=both   -> found  (expenses.md § 4. Travel, § 3. Approval Thresholds, § 2. Submission Window)
+rule=dense  -> none
+rule=either -> none
+```
+
+- **Negation:** no sign of insensitivity here. Dense ranks the right section first for
+  both negated queries ("not reimbursable", "do not need manager approval").
+- **Numbers:** dense *ranks* the right section first for all four amount/number queries,
+  but for "What is the $75 limit for?" its top-1 score (0.602) is below
+  `DENSE_MIN_SCORE` (0.629). So `dense` returns nothing, and **the default hybrid
+  rule (b) reports "no coverage" for a question the handbook answers**, even though
+  TF-IDF ranks the right section first. Rule (a) would have returned it. On the frozen
+  set, rule (b) uncovered 0 answerable cases, which is why it was chosen. This probe is
+  the first counter-example and is recorded as an open question. The current mitigation
+  is outside retrieval: prompt rule 11 sends a literal from the user's question ("$75")
+  to `grep_policies`, which finds the line regardless of any threshold.

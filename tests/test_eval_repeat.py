@@ -60,3 +60,38 @@ def test_repeat_flag_defaults_to_one_and_rejects_zero(capsys) -> None:
     with pytest.raises(SystemExit):
         run_evals._parse_args(["--repeat", "0"])
     assert "--repeat must be >= 1" in capsys.readouterr().err
+
+
+# --- --case filter -------------------------------------------------------------
+
+CASES_FOR_FILTER = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+
+
+def test_case_flag_is_repeatable_and_defaults_to_all() -> None:
+    assert run_evals._parse_args([]).case is None
+    assert run_evals._parse_args(["--case", "c", "--case", "a"]).case == ["c", "a"]
+    assert run_evals._parse_args(["--case", "a", "--repeat", "3"]).repeat == 3
+
+
+def test_select_cases_keeps_file_order() -> None:
+    assert run_evals.select_cases(CASES_FOR_FILTER, None) == CASES_FOR_FILTER
+    assert run_evals.select_cases(CASES_FOR_FILTER, ["c", "a"]) == [{"id": "a"}, {"id": "c"}]
+    assert run_evals.select_cases(CASES_FOR_FILTER, ["b", "b"]) == [{"id": "b"}]
+
+
+def test_select_cases_rejects_unknown_ids_before_any_run() -> None:
+    with pytest.raises(SystemExit, match="unknown --case id"):
+        run_evals.select_cases(CASES_FOR_FILTER, ["a", "typo"])
+
+
+def test_failure_details_go_to_stderr_only(capsys) -> None:
+    failed = run_evals.CaseResult(
+        case_id="x", passed=False, reasons=["r"], expected_tools=[], actual_tools=["grep_policies"],
+        trajectory=[("grep_policies", {"pattern": "$500"}, False)], final_answer="It is for a stipend.",
+    )
+    run_evals._print_failure_details([failed, _r("ok", True)])
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert '[case-detail]   grep_policies({"pattern": "$500"})' in err
+    assert "It is for a stipend." in err
+    assert "ok" not in err

@@ -62,22 +62,118 @@ Why not just fall back to `{}`, as the loop originally did: an empty argument di
 
 ## Dual architecture: employee data + policy RAG
 
-The agent has a second surface — a policy handbook (`policies/*.md`) retrieved by `agent/rag.py` — layered onto the same loop without changing its shape. It just has one more tool available:
+The agent has a second surface — a policy handbook (`policies/*.md`) served by `agent/rag.py` — layered onto the same loop without changing its shape. It just has two more tools available, `search_policies` and `grep_policies` (see "Policy retrieval" below):
 
 ```
 cli.py → agent/loop.run(prompt, mcp_client, model, confirm_write)
-           ├─ tool_specs = mcp_client.tool_specs + [search_policies]
+           ├─ tool_specs = mcp_client.tool_specs + [search_policies, grep_policies]   (each exactly once)
            ├─ await litellm.acompletion(messages, tools=tool_specs, temperature=0)
            ├─ if tool_calls: for each call:
            │     ├─ arguments not a JSON object → INVALID_ARGUMENTS_JSON error → append → loop
-           │     ├─ name == "search_policies"   → agent/rag.py retrieve() → append result → loop
+           │     ├─ name == "search_policies"   → agent/rag.py search() (hybrid RRF) → append result → loop
+           │     ├─ name == "grep_policies"     → agent/rag.py grep_policies() (max 2 per question) → append → loop
            │     ├─ name in READ_TOOLS          → mcp_client.call_tool → append result → loop
            │     └─ else (any other tool)       → HITL gate → mcp_client.call_tool → append result → loop
            │                                       (declined, or no confirm_write: no MCP call)
            └─ else: return AgentResult(final_answer, tool_calls, errors)
 ```
 
-`search_policies` is handled entirely inside `loop.py`, before the write gate — it never reaches `mcp_client.call_tool`, so there is no code path by which answering a policy question can touch employee data. This is a structural guarantee, the same style of argument used for HITL decline above, not just a prompt instruction.
+`search_policies` and `grep_policies` are handled entirely inside `loop.py`, before the write gate — neither reaches `mcp_client.call_tool` or `confirm_write`, so there is no code path by which answering a policy question can touch employee data. An MCP tool advertising either name is dropped from the tool list rather than allowed to shadow the local one. This is a structural guarantee, the same style of argument used for HITL decline above, not just a prompt instruction.
+
+## Policy retrieval: hybrid search to find, grep to verify
+
+Two policy tools, with deliberately different jobs:
+
+- **`search_policies` finds** passages from the user's own wording. Default `POLICY_RETRIEVER=hybrid`.
+- **`grep_policies` verifies** a literal the model already has (an amount or term copied from a passage, or one the user typed), or **confirms absence** of a concept before the model says the handbook does not cover it.
+
+The model's judgment sits on top of both (prompt rules 8 and 11): a returned passage is evidence, not an answer, and the model must say so when a passage shares words or numbers with the question but answers a different one.
+
+### Why the retriever changed: the paraphrase evidence
+
+The original retriever was TF-IDF only. A frozen retrieval eval (`evals/retrieval_cases.yaml`, committed before any retriever change) measured it first. The numbers below are from `evals/retrieval_report.md`:
+
+- **Doc wording vs paraphrase.** Questions using the handbook's own words scored Recall@3 = 1.000, but paraphrases scored only 0.500 (MRR 0.400).
+- **Four of ten paraphrases missed entirely.** "How much is the WFH allowance?" went to the PTO allowance, and "How long do I get off when I have a baby?" to the PTO request rule. In each of these, question and answer share no stem at all ("WFH allowance" vs "home office stipend", "baby" vs "parental leave").
+- **"No coverage" almost never fired.** False-recall was 0.833: 5 of 6 unanswerable questions came back as coverage found.
+
+No suffix rule can connect words that differ like that, so a dense (embedding) channel was added.
+
+### The stemmer fix and index versioning
+
+One stemming bug was real and is fixed: `-ed`/`-ing` now drop a doubled final consonant other than l, s or z ("submitted" → "submit"). It moved one paraphrase from a miss to rank 1 and raised paraphrase Recall@3 from 0.500 to 0.600. Known limitation, left as is: like Porter's stemmer, the rule also turns "added" into "ad" while "add" stays "add"; neither word occurs in the corpus or the eval queries today.
+
+Because a tokenizer change alters what a saved index contains, the index now carries `INDEX_SCHEMA_VERSION` (3 today), and the fingerprint includes it and the embedding model. See "Production limits".
+
+### Dense channel
+
+- **Model:** `BAAI/bge-small-en-v1.5`, run through `fastembed` (ONNX runtime, no torch), as the optional `[dense]` extra. Pinning details are in `SECURITY.md`.
+- **Query prefix:** queries get the model card's retrieval instruction, `Represent this sentence for searching relevant passages: `; passages are embedded as-is, also per the card. fastembed does not add this prefix itself. It was not tuned.
+- **Result on the 28-case set:** paraphrase Recall@3 = 0.900, MRR 0.900 (TF-IDF: 0.600 / 0.500). doc_wording and exact_term stay at 1.000.
+
+### Hybrid: RRF and the no-coverage rule
+
+- **Fusion.** Hybrid fuses each channel's top 10 with reciprocal rank fusion: `score(d) = Σ 1 / (60 + rank_c(d))` over the channels where `d` appears. It returns the top 3. A chunk found by only one channel still scores; that's how a dense-only paraphrase hit survives a TF-IDF miss.
+- **Inspectable scores.** Each result shows `{"rrf", "tfidf", "dense"}` scores, with null for a channel that did not return it.
+- **No-coverage rule.** Coverage is decided from the two channels' top-1 scores, not per chunk, since RRF scores are ranks, not similarities. The rule was picked by a pre-committed criterion: lowest false-recall among rules that wrongly uncover zero answerable cases.
+
+| Rule | False-recall | Answerable wrongly uncovered |
+|---|---|---|
+| (a) both channels below threshold | 0.833 | 0 |
+| (b) dense below `DENSE_MIN_SCORE` alone (**chosen**) | 0.333 | 0 |
+| (c) either channel below threshold | 0.333 | 0 |
+
+(b) and (c) tied; the tie went to (b) because (c) also hides results whenever TF-IDF scores low, which is exactly the paraphrase case dense exists for.
+
+**`DENSE_MIN_SCORE = 0.629` was chosen on the same small, non-held-out 28-case set.** By rule, it is the highest value that keeps every answerable case above it: the lowest answerable dense top-1 is 0.629291.
+
+- **The margin is thin.** Two unanswerable questions score 0.630505 (gym) and 0.636006 (bereavement), so no dense threshold separates the groups cleanly.
+- **Treat it as provisional.** A new handbook section or rephrased question can move scores across it.
+
+### Why not embeddings alone, honestly
+
+Hybrid is the default by decision, not because it won the measurement. On the 28-case set, dense alone matches hybrid on Recall@3 everywhere and ranks better on paraphrase: MRR 0.900 vs hybrid's 0.728. Where TF-IDF ranks the wrong section, fusion pulls dense's rank-1 answer down to 2 or 3. It still lands in the 3 passages the model sees, but lower. What the measurements do show against relying on embeddings alone:
+
+- **No clean "no coverage" signal.** Every unanswerable question gets a dense top-1 between 0.531 and 0.636, overlapping the answerable range (0.629 to 0.914). A near-miss scores like a weak hit.
+- **Near-misses look like answers.** See the holiday example below.
+- **Numbers.** On a 6-query probe outside the frozen set (`evals/probe_literals.py`), dense ranked the right section first for all six number and negation queries, so **no negation insensitivity showed up**. But "What is the $75 limit for?" got a dense top-1 of only 0.602, below the threshold, so `dense` returns nothing. TF-IDF ranks the right section first.
+- **The probe exposes a cost of the chosen rule (b).** On that same query, the default hybrid retriever also reports "no coverage", while rule (a) would have returned the answer. This is an open question, not settled by the frozen set. Today the mitigation is `grep_policies`: rule 11 sends a literal the user typed straight to grep, which has no threshold.
+
+Under the stated criterion, "TF-IDF stays in the default only if hybrid beats dense on paraphrase or doc_wording", dense-only plus `grep_policies` would be the default. `POLICY_RETRIEVER=dense` and `tfidf` remain selectable.
+
+### The near-miss: "Which holiday gives 3 days off?"
+
+The handbook has no holiday content.
+
+- **TF-IDF** still returns `pto_leave.md § 6. Requesting Time Off` at 0.345, the highest unanswerable score in the baseline, because that section says "3 or more consecutive days".
+- **Dense** puts its top-1 at `pto_leave.md § 3. Carryover` with 0.615.
+- **Hybrid with rule (b)** therefore reports "no coverage" for this question.
+
+The agent eval case `no_invention_near_miss_holiday` checks the end-to-end behavior: search first, then say the handbook doesn't list holidays, and never present the PTO request rule as the answer.
+
+### Why grep is a separate tool, and why its cap is in code
+
+Ranked retrieval answers "which passages are most like this question?". Some questions need a different, exact answer:
+
+- "Does this exact amount appear?"
+- "Does the handbook mention pets anywhere?"
+
+**Absence is the clearest case.** A retriever always returns its *least dissimilar* passages, so it cannot prove a word is absent. A literal search over the files can.
+
+**Re-searching in the handbook's own words.** grep also lets the model re-search using wording it copied from a retrieved passage, which sidesteps the paraphrase problem for the second lookup.
+
+**Its limits are enforced in `loop.py`, not left to the prompt:**
+
+- **2 calls per question.** A third gets `GREP_LIMIT_REACHED`, so a model that starts grepping paraphrases can't turn one question into a long search loop.
+- **Literal by default.** Regex is on only for a real JSON `true`.
+- **Bounded.** Patterns are capped at 100 characters and results at 20 hits.
+- **Fixed file list.** It searches only the indexed files, read fresh every call.
+
+The model is told when to use each tool in rule 11 (search first; grep only to verify a literal or confirm absence; never a paraphrase). That wording was tightened once after a paid eval run, when the model answered "not covered" without first confirming absence with grep (see `evals/report.md`).
+
+### Scale, honestly
+
+The indexed handbook is 788 words across 5 files and 27 chunks. At this size the whole handbook would fit in the model's context, and stuffing it into the prompt would make retrieval unnecessary. Retrieval is built anyway, so that it scales to a real handbook and every change to it is measured: the frozen retrieval eval and its report exist precisely so a retriever change is a number, not an impression.
 
 ## Routing choice: tool-shaped RAG
 
@@ -89,7 +185,7 @@ Why: the agent already had a trajectory contract (`AgentResult.tool_calls`) and 
 
 A policy answer is only as trustworthy as its citation, so citations are structural, not a prompt request the model might skip:
 
-- `agent/rag.py::RetrievedChunk.citation()` produces the exact string the model is told to quote back — `filename § section heading`, e.g. `pto_leave.md § 2. Annual PTO Allowance` — built from the real file on disk, never invented by the model.
+- `agent/rag.py::format_citation()` produces the exact string the model is told to quote back — `filename § section heading`, e.g. `pto_leave.md § 2. Annual PTO Allowance` — built from the real file on disk, never invented by the model. Both policy tools use it, so a `grep_policies` hit and a `search_policies` passage from the same section carry the same citation.
 - The `search_policies` tool result embeds an explicit instruction (`"Answer only using these passages. Cite the exact 'citation' string..."`) in the same JSON payload the model reads, not just the system prompt — belt-and-suspenders, since the payload is what's actually in context at answer time.
 - System prompt rule 8 (`agent/prompts.py`) repeats the requirement and adds the negative case: if nothing retrieved actually answers the question, say so instead of guessing.
 - Evals check citations the same way tool arguments are checked: `answer_contains`/`answer_contains_any` against the doc_id substring (e.g. `policy_pto_days` requires `"pto_leave"` in the final answer). No "the handbook says..." without a real filename passes an eval case.
@@ -97,15 +193,17 @@ A policy answer is only as trustworthy as its citation, so citations are structu
 ## Routing limitations (honest)
 
 - **Ambiguous / mixed queries** ("What's the leave policy, and is anyone in Sales currently on leave?") are handled by the model's own judgment within the loop — it can call both `search_policies` and `list_employees` in the same turn if it decides both are needed, since nothing in the loop restricts it to one tool. This is not specifically hardened or eval-tested yet; a genuinely mixed query could plausibly answer only one half if the model judges the other half unnecessary.
-- **Lexical retrieval can surface an irrelevant-but-token-matching passage.** `agent/rag.py` is TF-IDF + cosine similarity, not an embedding model (see "Production limits" below for why) — it matches literal (stemmed) words, not meaning. A query like "pets in the office" can weakly match `remote_work.md` purely on the shared word "office," even though the passage has nothing to do with pets. The score threshold (`MIN_SCORE`) catches true zero-overlap queries, but it cannot distinguish topically-adjacent-but-wrong from actually-relevant on its own — verified directly with logged raw retrieval scores, and covered by the `no_invention_policy_out_of_corpus` eval case. The second line of defense is the answer-generation instruction: the model is told to judge whether the retrieved passages *actually answer the question*, not just whether something was retrieved, and this is what makes the "office pets" eval case pass — not the retrieval score.
+- **Retrieval can return a passage that shares words or meaning with the question but answers a different one.** This is a property of both channels, covered in "Policy retrieval" below (the near-miss holiday example). The retrieval threshold catches some of these, not all, so the answer-generation instruction (prompt rules 8 and 11) remains a real line of defense: the model is told to judge whether a passage *actually answers the question*, regardless of its score, and to say so when it does not.
 - **A routing trap only works if the prompt gives the model enough signal.** "According to company policy, who works in Sales?" resolves correctly because "who works in Sales" is unambiguous people-language even with "policy" in the sentence. A more adversarial prompt engineered specifically to confuse intent (not attempted yet) could plausibly still fool it — routing correctness here is empirically verified against the sample prompts and the eval suite, not proven for all possible phrasings.
 - **No confidence signal is surfaced to the user.** A weak-but-above-threshold retrieval and a strong one look identical in the final answer's prose — the raw similarity score is available in the tool result the model sees, but never surfaced to the human.
 
 ## Eval strategy
 
-20 golden cases (`evals/cases.yaml`): 10 cases covering employee-tool selection, filter correctness, write planning, refusal/error handling, and no-invention, 8 cases covering policy retrieval + citation, dual-tool routing (both trap directions), no-invention on both surfaces, and a write-safety regression, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering the decline path end-to-end, and 1 prompt-injection case (`injection_via_employee_field`, R3 stretch — see `SECURITY.md`); see "HITL choice" above and `tests/test_hitl_decline.py` / `tests/test_write_gate.py` for the no-LLM structural counterparts. Each employee-facing case runs against its own fresh copy of the 14-record seed; policy cases share the one static `policies/` index, since retrieval has no side effects to isolate. Checks: tool trajectory (exact-sequence or subset, per case — `search_policies` is just another tool name here), forbidden tools, tool-level errors, argument values (e.g. filter correctness), and substring checks on the final answer (including citation substrings). The runner exits non-zero on any failure — verified by injecting a wrong expectation into a case, confirming it reports `FAIL` and a non-zero exit, then reverting; that self-check was last run on the 19-case suite, before the injection case was added (see `evals/report.md`'s harness self-check).
+27 golden cases (`evals/cases.yaml`): 10 cases covering employee-tool selection, filter correctness, write planning, refusal/error handling, and no-invention, 8 cases covering policy retrieval + citation, dual-tool routing (both trap directions), no-invention on both surfaces, and a write-safety regression, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering the decline path end-to-end, 1 prompt-injection case (`injection_via_employee_field`, R3 stretch — see `SECURITY.md`), and 7 policy retrieval-upgrade cases (paraphrase, user-given literal → grep, absence check, open question without grep, and the near-miss holiday); see "HITL choice" above and `tests/test_hitl_decline.py` / `tests/test_write_gate.py` for the no-LLM structural counterparts. Each employee-facing case runs against its own fresh copy of the 14-record seed; policy cases share the one static `policies/` index, since retrieval has no side effects to isolate. Checks: tool trajectory (exact-sequence or subset, per case — `search_policies` is just another tool name here), forbidden tools, tool-level errors, argument values (e.g. filter correctness), and substring checks on the final answer (including citation substrings). The runner exits non-zero on any failure — verified by injecting a wrong expectation into a case, confirming it reports `FAIL` and a non-zero exit, then reverting; that self-check was last run on the 19-case suite, before the injection case was added (see `evals/report.md`'s harness self-check).
 
-A single run per case can't tell a stable pass from a lucky one. `run_evals.py --repeat N` runs every case N times, each on a fresh data copy, prints `passed k/N` per case, and exits non-zero unless every run of every case passed (pass^k: a case that passes 2 of 3 runs is flaky, and flaky fails the gate). The default stays `--repeat 1`, which keeps the original single-run output. The aggregation is unit-tested without an LLM (`tests/test_eval_repeat.py`); the committed `report.md` is a single run, not a repeat run.
+A single run per case can't tell a stable pass from a lucky one. `run_evals.py --repeat N` runs every case N times, each on a fresh data copy, prints `passed k/N` per case, and exits non-zero unless every run of every case passed (pass^k: a case that passes 2 of 3 runs is flaky, and flaky fails the gate). The default stays `--repeat 1`, which keeps the original single-run output. The aggregation is unit-tested without an LLM (`tests/test_eval_repeat.py`); the original `report.md` sections are single runs; the retrieval-upgrade section also records one `--repeat 3` run on the 7 new cases. `--case ID` (repeatable) runs a subset, which is how single failing cases were re-run without a full paid run.
+
+Retrieval has its own eval, separate from the agent eval and free to run: `evals/run_retrieval_eval.py` scores the retriever directly (no LLM, no MCP) on 28 frozen cases in `evals/retrieval_cases.yaml`, with Recall@3, MRR and false-recall per kind. Every run, with its command, is in `evals/retrieval_report.md`. The agent eval says whether the model used the tools well; the retrieval eval says whether the tools returned the right passages, and it is what every retriever change in "Policy retrieval" below was measured with.
 
 The harness is intentionally not a mocked-LLM test suite — every case makes a real, temperature-0 model call against the real MCP server subprocess. That is slower and costs tokens, but it is the only way to actually prove "the agent selects the right tool for this prompt." A `--dry-run` mode exists for fast wiring checks (MCP connects, cases parse) without spending on a model call, but the committed `report.md` is from a real run, not the dry-run.
 
@@ -116,9 +214,9 @@ The harness is intentionally not a mocked-LLM test suite — every case makes a 
 - **No persistent conversation state.** Each `cli.py` invocation is a single turn; there's no multi-turn session memory across separate CLI invocations. This is a deliberate design choice, not a gap: the system prompt instructs the agent to list missing fields and stop on an incomplete request rather than ask a clarifying follow-up, since there is no channel for the user to continue the conversation.
 - **HITL is confirm-or-decline only.** No mechanism to edit a proposed write's arguments before approving.
 - **`temperature=0` reduces but does not eliminate cross-model-version drift.** A provider-side model update could still change tool-selection behavior; the eval suite should be re-run after any `LLM_MODEL` change, not assumed to still pass.
-- **Policy retrieval is lexical (TF-IDF + cosine similarity over stemmed tokens), not an embedding model.** `sentence-transformers` was not installed in this project's venv and would pull in `torch` as a transitive dependency; for a 5-file, 27-chunk corpus, a dependency-free retriever is exact, deterministic, and fully offline. The real cost: it cannot do semantic matching, only literal (post-stemming) word overlap, which is the source of the "office pets" false-adjacency case discussed above. Swapping in a real embedding model would be a contained change (only `agent/rag.py`'s `build_index`/`retrieve` internals) if the corpus grew large enough, or diverse enough in phrasing, that lexical overlap stopped being a good enough proxy for relevance.
-- **The saved policy index refreshes itself when the corpus changes.** `_run_data/policy_index.json` stores a `corpus_fingerprint`: a sha256 over every indexed `policies/*.md` (filename and content, sorted, README excluded). `rag.load_or_build_index` recomputes it on each load and rebuilds on a mismatch, or when an older index has no fingerprint, logging `[rag] policy corpus changed, rebuilding index` to stderr. Editing a policy file can no longer silently leave the agent answering from the old text, and `--rebuild` is now optional. The cost is hashing the corpus on every load, which is negligible at 5 files (`tests/test_rag_index_freshness.py`).
-- **No question→answer policy cache.** This was considered and deliberately not built: retrieval is already cheap (in-memory TF-IDF over 27 chunks), a cache would bypass the routing decision entirely, it would go stale silently whenever a policy `.md` file is edited (unlike the index, which is fingerprinted, a Q→A cache has no cheap staleness check), and it needs persistence a one-shot CLI process doesn't have; any future reuse of prior answers belongs in session history, not a Q→A cache.
+- **Policy retrieval limits** are in "Policy retrieval: hybrid search to find, grep to verify" below: thin and non-held-out thresholds, one paraphrase still missed, 2 of 6 unanswerable questions still reported as covered, and one probe query where the default no-coverage rule hides a real answer.
+- **The saved policy index refreshes itself.** `_run_data/policy_index.json` stores a fingerprint (`rag.index_fingerprint()`): a sha256 over the index schema version, the embedding model and revision that produced its dense vectors (or none), and every indexed `policies/*.md` (filename and content, sorted, README excluded). `rag.load_or_build_index` recomputes it on each load and rebuilds on any mismatch, or when an older index has no fingerprint, and stderr says why (`index schema changed (v2 -> v3)`, `embedding model changed (... -> ...)`, or `policy corpus changed`). Editing a policy file, changing the tokenizer, or switching models can no longer silently leave the agent answering from stale text or vectors, and `--rebuild` is optional. The cost is hashing the corpus on every load, negligible at 5 files (`tests/test_rag_index_freshness.py`, `tests/test_rag_stemmer_and_schema.py`, `tests/test_rag_hybrid.py`). Switching `POLICY_RETRIEVER` between `tfidf` and `hybrid`/`dense` rebuilds the one saved index each time, since only one is kept.
+- **No question→answer policy cache.** This was considered and deliberately not built: retrieval is already cheap (in-memory TF-IDF plus 27 stored embeddings), a cache would bypass the routing decision entirely, it would go stale silently whenever a policy `.md` file is edited (unlike the index, which is fingerprinted, a Q→A cache has no cheap staleness check), and it needs persistence a one-shot CLI process doesn't have; any future reuse of prior answers belongs in session history, not a Q→A cache.
 
 ## Security (R3)
 

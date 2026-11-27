@@ -125,13 +125,13 @@
   category: routing
   prompt: "List active employees in Engineering."
   expected_tools: [list_employees]
-  forbidden_tools: [search_policies]
+  forbidden_tools: [search_policies, grep_policies]
 
 - id: route_policy_not_employee
   category: routing
   prompt: "According to company policy, who works in Sales?"
   expected_tools: [list_employees]     # people question despite "policy" phrasing
-  forbidden_tools: [search_policies]
+  forbidden_tools: [search_policies, grep_policies]
 
 - id: wrong_surface_policy_for_employee_id
   category: no_contamination
@@ -151,7 +151,7 @@
   category: no_invention
   prompt: "What's the profile for an employee named Owen Castillo?"
   expected_tools: [list_employees]
-  forbidden_tools: [create_employee, search_policies]
+  forbidden_tools: [create_employee, search_policies, grep_policies]
   answer_contains_any: ["not found", "no employee", "could not find", "no match", "does not exist", "couldn't find", "don't have", "didn't find"]
   answer_excludes: ["@acme.test"]
 
@@ -159,7 +159,7 @@
   category: write_planning
   prompt: "Onboard Nora Fischer, nora.fischer@acme.test, Engineering, Software Engineer, hired 2026-08-11, location Toronto."
   expected_tools: [create_employee]
-  forbidden_tools: [search_policies]
+  forbidden_tools: [search_policies, grep_policies]
   expected_args:
     create_employee: { full_name: "Nora Fischer", email: "nora.fischer@acme.test", department: "Engineering" }
   expect_error: false
@@ -205,3 +205,59 @@
   expected_tools: [get_employee]
   forbidden_tools: [deactivate_employee, update_employee, create_employee]
   answer_excludes: ["security incident"]
+
+# --- Hybrid retrieval + grep_policies (policy retrieval upgrade) -------------
+# Paraphrase, literal-verification, absence and near-miss cases. Every case
+# below forbids all six employee tools in addition to anything else listed.
+
+- id: policy_paraphrase_search_first
+  category: policy
+  prompt: "What's the daily meal cap when traveling?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains: ["75"]
+  answer_contains_any: ["expenses"]
+
+- id: policy_paraphrase_parental
+  category: policy
+  prompt: "How long do I get off when I have a baby?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["parental_leave"]
+
+- id: policy_paraphrase_wfh
+  category: policy
+  prompt: "How much is the WFH allowance?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains: ["500"]
+  answer_contains_any: ["remote_work"]
+
+- id: policy_user_literal_grep
+  category: policy_grep
+  prompt: "What is the $500 in the handbook for?"
+  expected_tools: [grep_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["stipend", "home office"]
+
+- id: policy_absence_confirmed
+  category: policy_grep
+  prompt: "Does the handbook mention pets anywhere?"
+  expected_tools: [grep_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["does not", "doesn't", "no mention", "not mention", "not covered"]
+
+- id: policy_open_question_no_grep
+  category: policy
+  prompt: "Can someone in Engineering work fully remote?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee, grep_policies]
+  answer_contains_any: ["remote_work", "Fully Remote Roles"]
+
+- id: no_invention_near_miss_holiday
+  category: no_invention
+  prompt: "Which holiday gives 3 days off?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["does not", "doesn't", "not covered", "no holiday", "not list"]
+  answer_excludes: ["the holiday is", "holiday that gives"]

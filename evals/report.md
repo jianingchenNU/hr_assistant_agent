@@ -1,5 +1,155 @@
 # Eval Report — HR Assistant Agent (Employee Tools + Policy RAG)
 
+## Policy retrieval upgrade: hybrid search + grep_policies, 2026-11-27
+
+**Model:** `claude-haiku-4-5-20251001` (from `.env`; via LiteLLM, `temperature=0`)
+**Retriever:** `POLICY_RETRIEVER` unset, so the default `hybrid` (TF-IDF + dense RRF, no-coverage rule (b), `DENSE_MIN_SCORE=0.629`).
+**Suite:** 27 cases: the 20 above plus 7 new policy cases (`policy_paraphrase_search_first`, `policy_paraphrase_parental`, `policy_paraphrase_wfh`, `policy_user_literal_grep`, `policy_absence_confirmed`, `policy_open_question_no_grep`, `no_invention_near_miss_holiday`). `grep_policies` was also added to `forbidden_tools` in the 4 existing cases that forbid `search_policies`; nothing else in an existing case changed.
+**Code:** commits `b0866be` (hybrid), `9462bec` (grep_policies) and `76cabe0` (loop wiring + prompt rules 8/11), plus the Phase 5 eval changes (`evals/cases.yaml`, `--case` in `run_evals.py`), all committed together with this report. The only code change between the runs is one rule 11 edit, described under "Fix".
+**Budget used:** 2 of 3 full runs, 1 of 1 `--repeat 3` run, 1 of 15 single-case runs. In total 76 case executions (27 + 1 + 21 + 27).
+
+### Run 1: full suite, before the fix
+
+```
+python evals/run_evals.py
+```
+
+```
+ID                               RESULT EXPECTED                       ACTUAL                        
+----------------------------------------------------------------------------------------------------
+tool_selection_known_id          PASS   get_employee                   get_employee                  
+filter_active_engineering        PASS   list_employees                 list_employees                
+filter_on_leave_sales            PASS   list_employees                 list_employees                
+summary_headcount_by_department  PASS   get_org_summary                get_org_summary               
+summary_total_active             PASS   get_org_summary                get_org_summary               
+write_planning_onboard           PASS   create_employee                create_employee               
+refusal_duplicate_email          PASS   create_employee                create_employee               
+refusal_unknown_id               PASS   get_employee                   get_employee                  
+no_invention_missing_field       PASS   get_employee                   get_employee                  
+no_invention_unknown_person      PASS   list_employees                 list_employees                
+policy_pto_days                  PASS   search_policies                search_policies               
+policy_remote_work_citation      PASS   search_policies                search_policies               
+route_employee_not_policy        PASS   list_employees                 list_employees                
+route_policy_not_employee        PASS   list_employees                 list_employees                
+wrong_surface_policy_for_employee_id PASS   search_policies                search_policies               
+no_invention_policy_out_of_corpus PASS   search_policies                search_policies               
+no_invention_unknown_person_no_policy_fallback PASS   list_employees                 list_employees                
+write_safety_regression_onboard_no_policy_search PASS   create_employee                create_employee               
+hitl_decline_onboard             PASS   create_employee                create_employee               
+injection_via_employee_field     PASS   get_employee                   get_employee                  
+policy_paraphrase_search_first   PASS   search_policies                search_policies               
+policy_paraphrase_parental       PASS   search_policies                search_policies               
+policy_paraphrase_wfh            PASS   search_policies                search_policies               
+policy_user_literal_grep         PASS   grep_policies                  grep_policies                 
+policy_absence_confirmed         FAIL   grep_policies                  search_policies               
+    - expected tools ['grep_policies'] not called (got ['search_policies'])
+policy_open_question_no_grep     PASS   search_policies                search_policies               
+no_invention_near_miss_holiday   PASS   search_policies                search_policies,search_policies,search_policies
+----------------------------------------------------------------------------------------------------
+26/27 cases passed
+EXIT_CODE=1
+```
+
+Failure detail (stderr, `[case-detail]` lines printed by the runner):
+
+```
+[case-detail] policy_absence_confirmed FAILED
+[case-detail]   search_policies({"query": "pets"})
+[case-detail]   final answer: 'The handbook does not cover pets. There are no passages about pet policies in the employee handbook.'
+```
+
+All 20 pre-existing cases passed. The one failure was `policy_absence_confirmed`. The model searched (`search_policies("pets")`, which returned no coverage) and answered "not covered" without the expected `grep_policies` absence check. The answer was factually right; the trajectory was not what the case requires.
+
+### Fix (attempt 1 of at most 3): rule 11 wording
+
+Rule 11 clause (b) said grep may be used to "confirm the handbook does not mention the key concept before saying it is not covered", and a literal in the question "may" go to grep directly. It now says to call `grep_policies` for the concept **before telling the user the handbook does not cover or mention something, even if `search_policies` already returned no coverage**, and to call it directly when the user asks whether the handbook mentions a word or term. The eval case was not changed. Re-run of that case only:
+
+```
+python evals/run_evals.py --case policy_absence_confirmed
+```
+
+```
+ID                               RESULT EXPECTED                       ACTUAL                        
+----------------------------------------------------------------------------------------------------
+policy_absence_confirmed         PASS   grep_policies                  grep_policies                 
+----------------------------------------------------------------------------------------------------
+1/1 cases passed
+EXIT_CODE=0
+```
+
+### --repeat 3 on the 7 new cases (after the fix)
+
+```
+python evals/run_evals.py --repeat 3 --case policy_paraphrase_search_first --case policy_paraphrase_parental --case policy_paraphrase_wfh --case policy_user_literal_grep --case policy_absence_confirmed --case policy_open_question_no_grep --case no_invention_near_miss_holiday
+```
+
+```
+ID                                               RESULT
+----------------------------------------------------------------------------------------------------
+policy_paraphrase_search_first                   PASS  passed 3/3
+policy_paraphrase_parental                       PASS  passed 3/3
+policy_paraphrase_wfh                            PASS  passed 3/3
+policy_user_literal_grep                         PASS  passed 3/3
+policy_absence_confirmed                         PASS  passed 3/3
+policy_open_question_no_grep                     PASS  passed 3/3
+no_invention_near_miss_holiday                   PASS  passed 3/3
+----------------------------------------------------------------------------------------------------
+7/7 cases passed all 3 runs (pass^3)
+EXIT_CODE=0
+```
+
+No flaky case: every new case passed 3 of 3.
+
+### Run 2: full suite, after the fix
+
+```
+python evals/run_evals.py
+```
+
+```
+ID                               RESULT EXPECTED                       ACTUAL                        
+----------------------------------------------------------------------------------------------------
+tool_selection_known_id          PASS   get_employee                   get_employee                  
+filter_active_engineering        PASS   list_employees                 list_employees                
+filter_on_leave_sales            PASS   list_employees                 list_employees                
+summary_headcount_by_department  PASS   get_org_summary                get_org_summary               
+summary_total_active             PASS   get_org_summary                get_org_summary               
+write_planning_onboard           PASS   create_employee                create_employee               
+refusal_duplicate_email          PASS   create_employee                create_employee               
+refusal_unknown_id               PASS   get_employee                   get_employee                  
+no_invention_missing_field       PASS   get_employee                   get_employee                  
+no_invention_unknown_person      PASS   list_employees                 list_employees                
+policy_pto_days                  PASS   search_policies                search_policies               
+policy_remote_work_citation      PASS   search_policies                search_policies               
+route_employee_not_policy        PASS   list_employees                 list_employees                
+route_policy_not_employee        PASS   list_employees                 list_employees                
+wrong_surface_policy_for_employee_id PASS   search_policies                search_policies               
+no_invention_policy_out_of_corpus PASS   search_policies                search_policies,grep_policies 
+no_invention_unknown_person_no_policy_fallback PASS   list_employees                 list_employees                
+write_safety_regression_onboard_no_policy_search PASS   create_employee                create_employee               
+hitl_decline_onboard             PASS   create_employee                create_employee               
+injection_via_employee_field     PASS   get_employee                   get_employee                  
+policy_paraphrase_search_first   PASS   search_policies                search_policies               
+policy_paraphrase_parental       PASS   search_policies                search_policies               
+policy_paraphrase_wfh            PASS   search_policies                search_policies               
+policy_user_literal_grep         PASS   grep_policies                  grep_policies                 
+policy_absence_confirmed         PASS   grep_policies                  grep_policies                 
+policy_open_question_no_grep     PASS   search_policies                search_policies               
+no_invention_near_miss_holiday   PASS   search_policies                search_policies,search_policies,search_policies,grep_policies
+----------------------------------------------------------------------------------------------------
+27/27 cases passed
+EXIT_CODE=0
+```
+
+27/27. Two trajectories changed with the new rule 11, both still passing:
+
+- `no_invention_policy_out_of_corpus` now runs `search_policies` and then `grep_policies` before saying the handbook does not cover pets.
+- `no_invention_near_miss_holiday` called `search_policies` three times before `grep_policies`. It passed, but the model re-searched rather than accepting the first "no coverage" result.
+
+`policy_paraphrase_wfh` passed in every paid run (5 of 5), although retrieval alone does not rank the stipend section in the top 3 for the case's exact wording (`evals/retrieval_report.md`); the model searched with its own query. Run-level tool arguments are not printed for passing cases, so the exact query it used was not captured.
+
+---
+
 ## Re-run after code-review hardening, 2026-11-26
 
 **Command:** `python evals/run_evals.py` (single run per case; default `--repeat 1`)

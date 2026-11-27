@@ -134,10 +134,12 @@ def test_rule_11_is_present_verbatim() -> None:
     rule_11 = (
         "11. For a policy question in the user's own words, call search_policies first. Call grep_policies "
         "only to (a) verify a literal you already have, copied from a retrieved passage or given by the user, "
-        "such as an amount or a name, or (b) confirm the handbook does not mention the key concept before "
-        "saying it is not covered. When confirming absence, search for the concept the user asked about "
-        "(e.g. 'holiday'), never for a number. If the user's question itself contains such a literal, you may "
-        "call grep_policies directly. Never pass a paraphrase to grep_policies. If a passage shares words or "
+        "such as an amount or a name, or (b) confirm the handbook does not mention the key concept: before you "
+        "tell the user the handbook does not cover or mention something, call grep_policies for that concept, "
+        "even if search_policies already returned no coverage. When confirming absence, search for the concept "
+        "the user asked about (e.g. 'holiday'), never for a number. If the user asks whether the handbook "
+        "mentions a word or term, or the question itself contains such a literal, call grep_policies directly "
+        "for it. Never pass a paraphrase to grep_policies. If a passage shares words or "
         "numbers with the question but answers a different question, say so explicitly and do not present it "
         "as the answer."
     )
