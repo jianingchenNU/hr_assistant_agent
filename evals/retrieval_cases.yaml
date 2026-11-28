@@ -13,6 +13,9 @@
 #                       exact_term   - answerable, and the query carries a literal from the
 #                                      handbook (an amount, a named item, a section term).
 #                                      Added after Phase 1; not part of the Phase 0 baseline.
+#                       post_freeze  - answerable; written AFTER the Phase 2 retriever decisions
+#                                      (from evals/probe_literals.py), so it played no part
+#                                      in choosing DENSE_MIN_SCORE or the coverage rule.
 #                       unanswerable - the handbook does not answer it
 #   expected_citations  answerable kinds only: exact "filename § section"
 #                       strings (RetrievedChunk.citation()); a hit on ANY one
@@ -165,3 +168,10 @@
 - id: un_bereavement_days
   kind: unanswerable
   query: "How many bereavement days do I get?"
+
+# --- post_freeze (added after the Phase 2 decisions) -----------------------------
+
+- id: pf_75_limit
+  kind: post_freeze
+  query: "What is the $75 limit for?"
+  expected_citations: ["expenses.md § 4. Travel"]

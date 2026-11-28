@@ -105,7 +105,7 @@ one command — no LLM tokens spent:
 
 This runs, in order: `pytest tests/ -q` (every no-LLM, no-subprocess unit test
 in `tests/`, listed in §6), `python -m agent.rag --rebuild` (policy index build),
-`python evals/run_retrieval_eval.py --retriever hybrid` (retrieval metrics on the 28
+`python evals/run_retrieval_eval.py --retriever hybrid` (retrieval metrics on the 29
 retrieval cases, no LLM), and `python evals/run_evals.py --dry-run` (MCP connects,
 all 6 tools discovered, 27 cases parse — no model call made). It stops and reports the failing step's
 exit code on the first failure; prints `[smoke] ALL GREEN` on success. Requires
@@ -117,7 +117,7 @@ project's own `.venv` created with the `[dense]` extra and the model downloaded
 
 The policy handbook lives in `policies/*.md` (a small synthetic Acme corpus — see `policies/README.md` for the inventory). The agent has two policy tools, both handled locally (neither reaches MCP):
 
-- **`search_policies`** finds passages from the user's own wording. With the default `POLICY_RETRIEVER=hybrid` it ranks every section two ways, by TF-IDF (shared words) and by dense embeddings (`BAAI/bge-small-en-v1.5`, shared meaning), and fuses the two rankings with reciprocal rank fusion. It returns the top 3 sections, each with a citation and a per-channel score breakdown, or `coverage: "none"` when the dense channel's best match is below its threshold.
+- **`search_policies`** finds passages from the user's own wording. With the default `POLICY_RETRIEVER=hybrid` it ranks every section two ways, by TF-IDF (shared words) and by dense embeddings (`BAAI/bge-small-en-v1.5`, shared meaning), and fuses the two rankings with reciprocal rank fusion. It always returns the top 3 sections, each with a citation and a per-channel score breakdown, plus a `coverage` signal: `found`, or `weak` when the dense channel's best match is below its threshold (the model must then judge whether the passages really answer the question and confirm absence with `grep_policies`). It's capped at 3 calls per question.
 - **`grep_policies`** is an exact, case-insensitive text search over the same files. The model uses it to verify a literal it already has (an amount or term from a passage, or one the user gave) or to confirm the handbook never mentions a concept before saying so. It is capped at 2 calls per question.
 
 DESIGN.md's "Policy retrieval: hybrid search to find, grep to verify" explains the design and the measured trade-offs.
@@ -134,7 +134,7 @@ Raw checks, no LLM call:
 ./.venv/Scripts/python -m agent.rag --rebuild                                              # force a rebuild
 ```
 
-To measure retrieval quality (no LLM, a few seconds), run the retrieval eval on the frozen 28-case set in `evals/retrieval_cases.yaml`:
+To measure retrieval quality (no LLM, a few seconds), run the retrieval eval on the 29 cases in `evals/retrieval_cases.yaml` (28 frozen, plus 1 `post_freeze` case written after the retriever decisions):
 
 ```bash
 ./.venv/Scripts/python evals/run_retrieval_eval.py --retriever hybrid   # or tfidf / dense; -k for Recall@k
@@ -257,9 +257,10 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/test_cases_yaml.py`: invariants of `evals/cases.yaml` (27 unique cases; the new policy cases forbid every employee tool; any case forbidding `search_policies` also forbids `grep_policies`).
   - `tests/test_retrieval_eval.py`: retrieval-eval metric math (Recall@k, MRR, false-recall) on a fake retriever, the frozen case file's schema, and the TF-IDF adapter matching `search_policies` case by case.
   - `tests/test_rag_stemmer_and_schema.py`: the stemmer's doubled-consonant fix and index schema versioning.
-  - `tests/test_rag_hybrid.py`: RRF math, the three no-coverage rules, per-channel scores, the embedding model in the index fingerprint, and `POLICY_RETRIEVER=tfidf` reproducing the pre-hybrid results exactly (against `tests/data/tfidf_payload_snapshot.json`). Uses a fake embedder: no model, no network.
+  - `tests/test_rag_hybrid.py`: RRF math, the soft coverage signal (`found` / `weak` / `none`), per-channel scores, the embedding model in the index fingerprint, and `POLICY_RETRIEVER=tfidf` reproducing the pre-hybrid results exactly (against `tests/data/tfidf_payload_snapshot.json`). Uses a fake embedder: no model, no network.
   - `tests/test_embedding.py`: the model-card query prefix (queries only), the pinned model and hash check, no runtime download, and startup failing (never falling back) when `[dense]` or the model is missing.
   - `tests/test_grep_policies.py`: `grep_policies` (literal vs regex, case-insensitive, README excluded, caps, `INVALID_PATTERN`, citations shared with `search_policies`; the real `policies/`: `pets` and `holiday` absent, `$75` = the meals line).
+  - `tests/test_loop_search.py`: the 3-call `search_policies` cap and the non-empty-string `query` check.
   - `tests/test_loop_grep.py`: `grep_policies` never reaches MCP or `confirm_write`, the 2-call cap, `regex` only for a real `true`, both policy tools offered exactly once, and prompt rules 8 and 11.
   - `tests/fakes.py` (helpers, not tests): the scripted async LLM, strict fake MCP client and recording `confirm_write` the loop tests share. `tests/conftest.py` puts the repo root on `sys.path`.
 - Routing and citation checks reuse the same `expected_tools`/`forbidden_tools`/`answer_contains*` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory, and a citation is just a doc_id substring in the final answer. No new check types were added to the runner.
@@ -273,7 +274,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 - **`temperature=0` reduces but doesn't guarantee determinism** across LLM provider versions; eval flakiness across model upgrades is possible and worth periodic re-verification.
 - **1,000-employee scale, HTTP/SSE transport, and a web UI are out of scope** for this prototype.
 - **Single-turn by design.** The CLI is one prompt per invocation with no session memory; an incomplete request (e.g. onboarding with a missing field) gets a "here's what's missing" answer, not a clarifying follow-up question, since there's no way for the user to continue the conversation. Multi-turn session memory is a natural next step, not yet built.
-- **"No coverage" is only partly reliable.** On the retrieval eval, the default hybrid retriever still reports coverage found for 2 of 6 unanswerable questions (gym membership, bereavement days), so for those the model's own judgment (prompt rule 8) and `grep_policies` absence checks are what stop an invented answer. The dense threshold was chosen on the same small, non-held-out eval set. Numbers and details are in `evals/retrieval_report.md` and DESIGN.md.
+- **Retrieval signals, the model decides.** `search_policies` never hides results; it marks them `weak` when the dense score is low. On the retrieval eval, 4 of 6 unanswerable questions come back `weak` and 2 (gym membership, bereavement days) `found`, so the model's judgment (prompt rules 8 and 11) and `grep_policies` absence checks are what stop an invented answer. The threshold was chosen on the same small, non-held-out eval set. Details are in `evals/retrieval_report.md` and DESIGN.md.
 - **One paraphrase is still missed.** "How much is the WFH allowance?" doesn't retrieve the home office stipend section in the top 3 with any retriever (see `evals/retrieval_report.md`).
 
 ## 8. Project layout
@@ -293,7 +294,7 @@ hr-assistant-agent/
 │   ├── cases.yaml         # 27 golden agent cases (incl. HITL-decline, injection, paraphrase, grep, near-miss)
 │   ├── run_evals.py        # agent runner: pass/fail table, non-zero exit on failure, --repeat N, --case ID
 │   ├── report.md            # committed model-backed agent runs
-│   ├── retrieval_cases.yaml # 28 frozen retrieval cases (doc_wording / paraphrase / exact_term / unanswerable)
+│   ├── retrieval_cases.yaml # 29 retrieval cases (doc_wording / paraphrase / exact_term / unanswerable, + 1 post_freeze)
 │   ├── run_retrieval_eval.py # retrieval eval, no LLM: Recall@k, MRR, false-recall per kind
 │   └── retrieval_report.md  # every retrieval eval run, with its command
 ├── demos/
@@ -311,7 +312,8 @@ hr-assistant-agent/
 │   ├── test_cases_yaml.py       # invariants of evals/cases.yaml
 │   ├── test_retrieval_eval.py   # retrieval-eval metric math and frozen case file
 │   ├── test_rag_stemmer_and_schema.py # stemmer fix, index schema versioning
-│   ├── test_rag_hybrid.py       # RRF, no-coverage rules, fingerprint, tfidf unchanged
+│   ├── test_rag_hybrid.py       # RRF, soft coverage signal, fingerprint, tfidf unchanged
+│   ├── test_loop_search.py      # search_policies 3-call cap and query validation
 │   ├── test_embedding.py        # query prefix, pinned model, no runtime download, startup checks
 │   ├── test_grep_policies.py    # grep_policies behavior and caps
 │   ├── test_loop_grep.py        # grep wiring in the loop, grep cap, prompt rules 8 and 11

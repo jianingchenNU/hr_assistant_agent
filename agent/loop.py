@@ -66,6 +66,14 @@ GREP_LIMIT_PAYLOAD = {
     "detail": f"At most {MAX_GREP_CALLS} grep_policies calls per question. Answer from what you have.",
 }
 
+# Same idea for search: re-searching more than this is the model looping, not
+# progress (the near-miss holiday case searched 3 times in one paid run).
+MAX_SEARCH_CALLS = 3
+SEARCH_LIMIT_PAYLOAD = {
+    "error": "SEARCH_LIMIT_REACHED",
+    "detail": f"At most {MAX_SEARCH_CALLS} search_policies calls per question. Answer from what you have.",
+}
+
 # Handled locally in this loop, never sent to MCP.
 POLICY_TOOL_SPECS = [rag.SEARCH_POLICIES_TOOL_SPEC, rag.GREP_POLICIES_TOOL_SPEC]
 POLICY_TOOL_NAMES = frozenset(spec["function"]["name"] for spec in POLICY_TOOL_SPECS)
@@ -116,6 +124,7 @@ async def run(
     trajectory: list[ToolCall] = []
     errors: list[str] = []
     grep_calls = 0
+    search_calls = 0
 
     for _ in range(max_steps):
         response = await litellm.acompletion(model=model, messages=messages, tools=tool_specs, temperature=0)
@@ -137,6 +146,8 @@ async def run(
             else:
                 if not isinstance(args, dict):
                     detail = f"arguments must be a JSON object, got {type(args).__name__}"
+                elif name == "search_policies" and not (isinstance(args.get("query"), str) and args["query"].strip()):
+                    detail = "search_policies needs 'query' to be a non-empty string"
             if detail is not None:
                 # Never guess arguments: no tool call, no confirm prompt. Hand the
                 # error back so the model can re-issue the call.
@@ -155,10 +166,15 @@ async def run(
                 continue
 
             if name == "search_policies":
-                result = rag.search_policies_tool_result(
-                    args.get("query", ""), policy_index, k=policy_top_k, min_score=policy_min_score
-                )
-                trajectory.append(ToolCall(name=name, arguments=args, result_is_error=False))
+                search_calls += 1
+                if search_calls > MAX_SEARCH_CALLS:
+                    result = SEARCH_LIMIT_PAYLOAD
+                    errors.append(f"{name}: {result['error']}")
+                else:
+                    result = rag.search_policies_tool_result(
+                        args["query"], policy_index, k=policy_top_k, min_score=policy_min_score
+                    )
+                trajectory.append(ToolCall(name=name, arguments=args, result_is_error="error" in result))
                 messages.append(_tool_result_message(call.id, result))
                 continue
 

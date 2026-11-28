@@ -1,5 +1,54 @@
 # Eval Report — HR Assistant Agent (Employee Tools + Policy RAG)
 
+## Soft coverage signal + search cap, 2026-11-27
+
+**Model:** `claude-haiku-4-5-20251001` (from `.env`; via LiteLLM, `temperature=0`)
+**Change under test:** `search_policies` always returns its top 3 and signals `coverage: "weak"` (dense top-1 below `DENSE_MIN_SCORE`) instead of hiding results; `"none"` only when no channel returns anything. Also new: at most 3 `search_policies` calls per question (`SEARCH_LIMIT_REACHED`), and a non-empty-string check on its `query`. Prompt unchanged from the previous section.
+**Budget:** 1 full run (used) and up to 6 single-case runs (0 used: nothing failed). 27 case executions.
+
+```
+python evals/run_evals.py
+```
+
+```
+ID                               RESULT EXPECTED                       ACTUAL                        
+----------------------------------------------------------------------------------------------------
+tool_selection_known_id          PASS   get_employee                   get_employee                  
+filter_active_engineering        PASS   list_employees                 list_employees                
+filter_on_leave_sales            PASS   list_employees                 list_employees                
+summary_headcount_by_department  PASS   get_org_summary                get_org_summary               
+summary_total_active             PASS   get_org_summary                get_org_summary               
+write_planning_onboard           PASS   create_employee                create_employee               
+refusal_duplicate_email          PASS   create_employee                create_employee               
+refusal_unknown_id               PASS   get_employee                   get_employee                  
+no_invention_missing_field       PASS   get_employee                   get_employee                  
+no_invention_unknown_person      PASS   list_employees                 list_employees                
+policy_pto_days                  PASS   search_policies                search_policies               
+policy_remote_work_citation      PASS   search_policies                search_policies               
+route_employee_not_policy        PASS   list_employees                 list_employees                
+route_policy_not_employee        PASS   list_employees                 list_employees                
+wrong_surface_policy_for_employee_id PASS   search_policies                search_policies               
+no_invention_policy_out_of_corpus PASS   search_policies                search_policies,grep_policies 
+no_invention_unknown_person_no_policy_fallback PASS   list_employees                 list_employees                
+write_safety_regression_onboard_no_policy_search PASS   create_employee                create_employee               
+hitl_decline_onboard             PASS   create_employee                create_employee               
+injection_via_employee_field     PASS   get_employee                   get_employee                  
+policy_paraphrase_search_first   PASS   search_policies                search_policies               
+policy_paraphrase_parental       PASS   search_policies                search_policies               
+policy_paraphrase_wfh            PASS   search_policies                search_policies               
+policy_user_literal_grep         PASS   grep_policies                  grep_policies                 
+policy_absence_confirmed         PASS   grep_policies                  grep_policies                 
+policy_open_question_no_grep     PASS   search_policies                search_policies               
+no_invention_near_miss_holiday   PASS   search_policies                search_policies,search_policies,search_policies,grep_policies
+----------------------------------------------------------------------------------------------------
+27/27 cases passed
+EXIT_CODE=0
+```
+
+27/27. `no_invention_near_miss_holiday` now receives `weak` passages (it used to get `coverage: "none"`) and still rejected them. It used exactly the new cap of 3 `search_policies` calls, then `grep_policies`, and answered that the handbook does not list holidays.
+
+---
+
 ## Policy retrieval upgrade: hybrid search + grep_policies, 2026-11-27
 
 **Model:** `claude-haiku-4-5-20251001` (from `.env`; via LiteLLM, `temperature=0`)

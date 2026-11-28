@@ -75,12 +75,12 @@ def test_false_recall_counts_unanswerable_with_coverage() -> None:
     outcomes, summary = rre.evaluate(CASES, _fake_retriever(TABLE), k=3)
     assert rre.false_recall([o for o in outcomes if o.kind == "unanswerable"]) == 0.5
     assert summary["overall"]["false_recall"] == 0.5
-    assert summary["by_kind"]["unanswerable"] == {"false_recall": 0.5, "n": 2}
+    assert summary["by_kind"]["unanswerable"] == {"false_recall": 0.5, "n": 2, "coverage": {"found": 1, "weak": 0, "none": 1}}
 
 
 def test_summary_per_kind_and_score_distribution() -> None:
     _, summary = rre.evaluate(CASES, _fake_retriever(TABLE), k=3)
-    assert summary["by_kind"]["doc_wording"] == {"recall": 1.0, "mrr": 1.0, "n": 1}
+    assert summary["by_kind"]["doc_wording"] == {"recall": 1.0, "mrr": 1.0, "n": 1, "coverage": {"found": 1, "weak": 0, "none": 0}}
     assert summary["by_kind"]["paraphrase"]["recall"] == 0.5
     assert summary["by_kind"]["paraphrase"]["mrr"] == pytest.approx(0.25)  # (0.5 + 0) / 2
     assert summary["overall"]["n_answerable"] == 3
@@ -96,6 +96,18 @@ def test_false_recall_is_not_symmetric() -> None:
     outcomes, summary = rre.evaluate(cases, _fake_retriever(table), k=3)
     assert rre.false_recall(outcomes) == pytest.approx(2 / 3)
     assert summary["overall"]["false_recall"] == pytest.approx(2 / 3)
+
+
+def test_weak_counts_as_a_hit_and_is_counted() -> None:
+    """A "weak" result is still handed to the model, so it is a hit; the
+    coverage counts report it separately."""
+    case = {"id": "x", "kind": "paraphrase", "query": "q", "expected_citations": ["A § 1"]}
+    out = rre.RetrievalOutput(
+        ranked=[("A § 1", 0.02)], no_coverage=False, top1_raw_citation="A § 1", top1_raw_score=0.02, coverage="weak"
+    )
+    outcome = rre.score_case(case, out)
+    assert outcome.hit_rank == 1 and outcome.coverage == "weak"
+    assert rre.coverage_counts([outcome]) == {"found": 0, "weak": 1, "none": 0}
 
 
 def test_no_coverage_makes_answerable_a_miss() -> None:
@@ -163,10 +175,10 @@ def test_committed_cases_are_valid_and_cite_real_sections() -> None:
     cases = rre.load_cases()
     real = {c.filename + " § " + c.section for c in rag.load_corpus()}
     assert {c["kind"] for c in cases} == set(rre.KINDS)
-    # 24 frozen at Phase 0, plus 4 exact_term cases added after Phase 1.
-    assert len(cases) == 28
+    # 24 frozen at Phase 0, 4 exact_term added after Phase 1, 1 post_freeze added after Phase 2.
+    assert len(cases) == 29
     counts = {kind: sum(1 for c in cases if c["kind"] == kind) for kind in rre.KINDS}
-    assert counts == {"doc_wording": 8, "paraphrase": 10, "exact_term": 4, "unanswerable": 6}
+    assert counts == {"doc_wording": 8, "paraphrase": 10, "exact_term": 4, "post_freeze": 1, "unanswerable": 6}
     for case in cases:
         for citation in case.get("expected_citations", []):
             assert citation in real, f"{case['id']}: {citation!r} is not a section in policies/"

@@ -52,22 +52,20 @@ DEFAULT_RETRIEVER = "hybrid"
 # the pre-committed rule in Phase 2: the highest value that keeps every
 # answerable case of evals/retrieval_cases.yaml above it. Chosen on that same
 # small dev set, which is NOT held out (see DESIGN.md).
-DENSE_MIN_SCORE = 0.629
+DENSE_MIN_SCORE = 0.629  # now only decides "weak" vs "found"; never removes results
 
 RRF_K = 60  # standard RRF constant: score(d) = sum over channels of 1 / (RRF_K + rank)
 CHANNEL_DEPTH = 10  # each channel's top-N that enters the fusion
 
-# When hybrid reports coverage "none":
-#   both   - (a) TF-IDF top-1 < MIN_SCORE AND dense top-1 < DENSE_MIN_SCORE
-#   dense  - (b) dense top-1 < DENSE_MIN_SCORE, whatever TF-IDF says
-#   either - (c) TF-IDF top-1 < MIN_SCORE OR dense top-1 < DENSE_MIN_SCORE
-NO_COVERAGE_RULES = ("both", "dense", "either")
-# Chosen in Phase 2 by the pre-committed rule "lowest false-recall among rules
-# that uncover zero answerable cases" (evals/retrieval_report.md): all three
-# uncover 0; false-recall both=0.833, dense=0.333, either=0.333. Tie broken
-# toward "dense", because "either" also hides results whenever TF-IDF scores
-# low, which is exactly the paraphrase case the dense channel exists for.
-DEFAULT_NO_COVERAGE_RULE = "dense"
+# Coverage is a SIGNAL to the model, not a filter: dense and hybrid always
+# return their top k. "weak" = the dense channel's top-1 is below
+# DENSE_MIN_SCORE (the passages may not answer the question; the model must
+# judge, and confirm absence with grep_policies before saying "not covered").
+# "none" = no channel returned anything at all. This replaced a hard
+# threshold gate (rules a/b/c, Phase 2) because answerable and unanswerable
+# dense scores overlap and the gate hid a correct TF-IDF rank-1 answer
+# (evals/retrieval_report.md, "Soft coverage signal").
+COVERAGE_STATES = ("found", "weak", "none")
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -458,12 +456,16 @@ def rrf_fuse(rankings: list[list[int]], k: int = RRF_K) -> list[tuple[int, float
 
 @dataclass
 class SearchResult:
-    results: list[RetrievedChunk]  # what search_policies returns: top k, empty when no coverage
-    ranking: list[RetrievedChunk]  # the same ranking up to CHANNEL_DEPTH (for evals), before the coverage cut
-    no_coverage: bool
+    results: list[RetrievedChunk]  # what search_policies returns: top k (empty only when coverage is "none")
+    ranking: list[RetrievedChunk]  # the same ranking up to CHANNEL_DEPTH (for evals)
+    coverage: str  # "found" | "weak" | "none" (see COVERAGE_STATES)
     # Raw top-1 per channel before any threshold, as (citation, score); None if
     # the channel was not used or (TF-IDF) no chunk scored above zero.
     channel_top1: dict[str, tuple[str, float] | None]
+
+    @property
+    def no_coverage(self) -> bool:
+        return self.coverage == "none"
 
 
 def search(
@@ -473,19 +475,17 @@ def search(
     *,
     min_score: float = MIN_SCORE,
     dense_min_score: float | None = None,
-    rule: str = DEFAULT_NO_COVERAGE_RULE,
 ) -> SearchResult:
     """search_policies' retrieval, for the index's retriever mode.
 
-    tfidf  - exactly retrieve(): top k, each chunk cut at min_score.
-    dense  - top k by dense cosine, each chunk cut at dense_min_score.
-    hybrid - RRF over each channel's top CHANNEL_DEPTH; coverage decided by
-             `rule` from the two channels' top-1 scores. No per-chunk cut:
-             RRF scores are ranks, not similarities."""
+    tfidf  - exactly retrieve(): top k, each chunk cut at min_score; "none"
+             when nothing clears it, else "found" (unchanged behavior).
+    dense  - top k by dense cosine, never cut.
+    hybrid - RRF over each channel's top CHANNEL_DEPTH, top k, never cut.
+    For dense and hybrid, coverage is a signal: "weak" when the dense top-1
+    is below dense_min_score, "none" only when no channel returned anything."""
     if dense_min_score is None:
         dense_min_score = DENSE_MIN_SCORE  # read at call time so the module constant stays authoritative
-    if rule not in NO_COVERAGE_RULES:
-        raise ValueError(f"rule must be one of {NO_COVERAGE_RULES}, got {rule!r}")
     mode = validate_retriever(index.retriever)
     top1: dict[str, tuple[str, float] | None] = {"tfidf": None, "dense": None}
 
@@ -502,15 +502,14 @@ def search(
             for i, s in tfidf[:CHANNEL_DEPTH]
             if s >= min_score
         ]
-        return SearchResult(ranking[:k], ranking, not ranking, top1)
+        return SearchResult(ranking[:k], ranking, "found" if ranking else "none", top1)
 
     if mode == "dense":
         ranking = [
             _chunk_result(index, i, s, {"rrf": None, "tfidf": None, "dense": round(s, 3)})
             for i, s in dense[:CHANNEL_DEPTH]
-            if s >= dense_min_score
         ]
-        return SearchResult(ranking[:k], ranking, not ranking, top1)
+        return SearchResult(ranking[:k], ranking, _soft_coverage(ranking, top1, dense_min_score), top1)
 
     tfidf_top = [(i, s) for i, s in tfidf if s > 0][:CHANNEL_DEPTH]  # a zero score is not a retrieval
     dense_top = dense[:CHANNEL_DEPTH]
@@ -530,10 +529,14 @@ def search(
         )
         for i, s in fused[:CHANNEL_DEPTH]
     ]
-    tfidf_low = (top1["tfidf"][1] if top1["tfidf"] else 0.0) < min_score
-    dense_low = (top1["dense"][1] if top1["dense"] else 0.0) < dense_min_score
-    no_coverage = {"both": tfidf_low and dense_low, "dense": dense_low, "either": tfidf_low or dense_low}[rule]
-    return SearchResult([] if no_coverage else ranking[:k], ranking, no_coverage, top1)
+    return SearchResult(ranking[:k], ranking, _soft_coverage(ranking, top1, dense_min_score), top1)
+
+
+def _soft_coverage(ranking: list[RetrievedChunk], top1: dict, dense_min_score: float) -> str:
+    if not ranking:
+        return "none"
+    dense_top = top1["dense"][1] if top1["dense"] else 0.0
+    return "weak" if dense_top < dense_min_score else "found"
 
 
 SEARCH_POLICIES_TOOL_SPEC = {
@@ -559,19 +562,26 @@ SEARCH_POLICIES_TOOL_SPEC = {
 }
 
 
+WEAK_INSTRUCTION = (
+    "These passages scored low and may not answer the question. Judge whether they actually "
+    "answer it; before saying the handbook does not cover the topic, confirm with grep_policies "
+    "on the key concept."
+)
+
+
 def search_policies_tool_result(
     query: str,
     index: Index,
     k: int = DEFAULT_TOP_K,
     min_score: float = MIN_SCORE,
-    rule: str = DEFAULT_NO_COVERAGE_RULE,
 ) -> dict:
     """Run search() and shape it into the JSON payload fed back to the LLM as
     the search_policies tool result. Each result's "score" is the per-channel
     breakdown {"rrf", "tfidf", "dense"} (None where a channel did not return
     that chunk), so retrieval stays inspectable."""
-    results = search(query, index, k, min_score=min_score, rule=rule).results
-    if not results:
+    res = search(query, index, k, min_score=min_score)
+    results = res.results
+    if res.coverage == "none":
         return {
             "coverage": "none",
             "results": [],
@@ -581,7 +591,7 @@ def search_policies_tool_result(
             ),
         }
     return {
-        "coverage": "found",
+        "coverage": res.coverage,
         "results": [
             {
                 "doc_id": r.doc_id,
@@ -591,7 +601,7 @@ def search_policies_tool_result(
             }
             for r in results
         ],
-        "instruction": (
+        "instruction": WEAK_INSTRUCTION if res.coverage == "weak" else (
             "Answer only using these passages. Cite the exact 'citation' string for any "
             "claim you make. If none of these passages actually answer the user's "
             "question, say the handbook does not cover it instead of guessing."
@@ -767,8 +777,8 @@ def main() -> None:
 
     if args.query:
         result = search(args.query, index, k=args.k)
-        if result.no_coverage:
-            print(f"[rag] no coverage ({retriever}): nothing cleared the threshold")
+        if result.coverage != "found":
+            print(f"[rag] coverage: {result.coverage} ({retriever})")
         for r in result.results:
             scores = "  ".join(f"{name}={'-' if v is None else v}" for name, v in (r.scores or {}).items())
             print(f"[{scores}] {r.citation()}")

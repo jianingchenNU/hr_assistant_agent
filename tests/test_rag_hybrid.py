@@ -1,4 +1,4 @@
-"""agent/rag.py hybrid retrieval (Phase 2): RRF, no-coverage rules, per-channel
+"""agent/rag.py hybrid retrieval: RRF, the soft coverage signal, per-channel
 scores, model-aware index fingerprint, and tfidf mode unchanged.
 
 Uses a deterministic fake embedder: no model download, no network."""
@@ -94,8 +94,8 @@ def test_hybrid_returns_a_chunk_only_the_dense_channel_found(corpus: Path) -> No
     """'drink' shares no word with the travel section, so TF-IDF scores it 0
     and never ranks it; the dense channel does, and it must survive fusion."""
     index = _index(corpus, "hybrid")
-    res = rag.search("can I expense a drink", index, rule="both", dense_min_score=0.5)
-    assert res.no_coverage is False
+    res = rag.search("can I expense a drink", index, dense_min_score=0.5)
+    assert res.coverage == "found"
     top = res.results[0]
     assert top.citation() == "travel.md § 1. Travel"
     assert top.scores["tfidf"] is None  # TF-IDF did not return it
@@ -103,50 +103,85 @@ def test_hybrid_returns_a_chunk_only_the_dense_channel_found(corpus: Path) -> No
     assert top.scores["rrf"] == pytest.approx(round(1 / 61, 4))
 
 
-# --- no-coverage rules ----------------------------------------------------------
+# --- soft coverage signal -------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "query, dense_min, rule, expected_none",
-    [
-        # TF-IDF low (no shared word), dense low (0.99 is above every score for this query)
-        ("zzqx wqvy", 0.99, "both", True),
-        # TF-IDF high ("request"), dense low (1.01 is above any cosine) -> (a) still found
-        ("request time off", 1.01, "both", False),
-        # TF-IDF low, dense high ("baby" ~ parental) -> (a) found
-        ("baby", 0.5, "both", False),
-        # (b): dense alone decides
-        ("request time off", 1.01, "dense", True),
-        ("baby", 0.5, "dense", False),
-        # (c): either channel low hides results
-        ("baby", 0.5, "either", True),  # TF-IDF low
-        ("request time off", 1.01, "either", True),  # dense low
-        ("request ahead", 0.5, "either", False),  # both high
-    ],
-)
-def test_no_coverage_rules(corpus, query, dense_min, rule, expected_none) -> None:
-    res = rag.search(query, _index(corpus, "hybrid"), rule=rule, dense_min_score=dense_min)
-    assert res.no_coverage is expected_none
-    assert (res.results == []) is expected_none
-    assert res.ranking  # the ranking itself is always computed, for evals
+def test_weak_still_returns_top_k(corpus) -> None:
+    """Dense top-1 below the threshold -> "weak", but the results are still
+    returned (this used to be a hard "none" that hid them)."""
+    res = rag.search("request time off", _index(corpus, "hybrid"), dense_min_score=1.01)
+    assert res.coverage == "weak"
+    assert res.no_coverage is False
+    assert [r.citation() for r in res.results][0] == "timeoff.md § 1. Requesting Time Off"
+    assert len(res.results) == len(rag.load_corpus(corpus))  # all 3 chunks, i.e. min(k, chunks)
 
 
-def test_default_rule_is_dense_and_threshold_is_set() -> None:
-    assert rag.DEFAULT_NO_COVERAGE_RULE == "dense"
+def test_found_when_dense_top1_clears_the_threshold(corpus) -> None:
+    res = rag.search("baby", _index(corpus, "hybrid"), dense_min_score=0.5)
+    assert res.coverage == "found"
+
+
+def test_weak_even_when_tfidf_has_nothing(corpus) -> None:
+    # No shared word (TF-IDF scores 0 everywhere) and dense below threshold:
+    # still "weak", never "none", because the dense channel did return chunks.
+    res = rag.search("zzqx wqvy", _index(corpus, "hybrid"), dense_min_score=0.99)
+    assert res.coverage == "weak"
+    assert res.results
+
+
+def test_none_only_when_no_channel_returns_anything(tmp_path) -> None:
+    policies = tmp_path / "policies"
+    policies.mkdir()  # empty corpus: no chunks, so neither channel returns anything
+    index = rag.build_index(rag.load_corpus(policies), embedder=FakeEmbedder())
+    index.retriever = "hybrid"
+    res = rag.search("anything", index)
+    assert res.coverage == "none" and res.results == []
+    payload = rag.search_policies_tool_result("anything", index)
+    assert payload["coverage"] == "none" and payload["results"] == []
+
+
+def test_dense_mode_is_soft_too(corpus) -> None:
+    res = rag.search("request time off", _index(corpus, "dense"), dense_min_score=1.01)
+    assert res.coverage == "weak" and res.results
+
+
+def test_weak_payload_instruction(corpus) -> None:
+    import agent.rag as r
+
+    index = _index(corpus, "hybrid")
+    original = r.DENSE_MIN_SCORE
+    try:
+        r.DENSE_MIN_SCORE = 1.01  # force weak through the module constant the tool reads
+        payload = rag.search_policies_tool_result("request time off", index)
+    finally:
+        r.DENSE_MIN_SCORE = original
+    assert payload["coverage"] == "weak"
+    assert payload["results"]
+    assert payload["instruction"] == (
+        "These passages scored low and may not answer the question. Judge whether they actually "
+        "answer it; before saying the handbook does not cover the topic, confirm with grep_policies "
+        "on the key concept."
+    )
+
+
+def test_found_payload_keeps_the_old_instruction(corpus) -> None:
+    payload = rag.search_policies_tool_result("baby leave", _index(corpus, "hybrid"))
+    assert payload["coverage"] == "found"
+    assert payload["instruction"].startswith("Answer only using these passages.")
+
+
+def test_threshold_and_states() -> None:
     assert rag.DENSE_MIN_SCORE == 0.629
     assert rag.DEFAULT_RETRIEVER == "hybrid"
-
-
-def test_unknown_rule_rejected(corpus) -> None:
-    with pytest.raises(ValueError, match="rule must be one of"):
-        rag.search("x", _index(corpus, "hybrid"), rule="majority")
+    assert rag.COVERAGE_STATES == ("found", "weak", "none")
+    assert not hasattr(rag, "NO_COVERAGE_RULES")  # the hard gate is gone
 
 
 # --- payload shape --------------------------------------------------------------
 
 
 def test_hybrid_payload_has_per_channel_scores(corpus) -> None:
-    payload = rag.search_policies_tool_result("baby leave", _index(corpus, "hybrid"), rule="both")
+    payload = rag.search_policies_tool_result("baby leave", _index(corpus, "hybrid"))
     assert payload["coverage"] == "found"
     assert len(payload["results"]) <= rag.DEFAULT_TOP_K
     for r in payload["results"]:

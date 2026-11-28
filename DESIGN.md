@@ -109,35 +109,38 @@ Because a tokenizer change alters what a saved index contains, the index now car
 
 - **Model:** `BAAI/bge-small-en-v1.5`, run through `fastembed` (ONNX runtime, no torch), as the optional `[dense]` extra. Pinning details are in `SECURITY.md`.
 - **Query prefix:** queries get the model card's retrieval instruction, `Represent this sentence for searching relevant passages: `; passages are embedded as-is, also per the card. fastembed does not add this prefix itself. It was not tuned.
-- **Result on the 28-case set:** paraphrase Recall@3 = 0.900, MRR 0.900 (TF-IDF: 0.600 / 0.500). doc_wording and exact_term stay at 1.000.
+- **Result on the 28-case set (Phase 2):** paraphrase Recall@3 = 0.900, MRR 0.900 (TF-IDF: 0.600 / 0.500). doc_wording and exact_term stay at 1.000.
 
-### Hybrid: RRF and the no-coverage rule
+### Hybrid: RRF, and coverage as a signal
 
 - **Fusion.** Hybrid fuses each channel's top 10 with reciprocal rank fusion: `score(d) = Σ 1 / (60 + rank_c(d))` over the channels where `d` appears. It returns the top 3. A chunk found by only one channel still scores; that's how a dense-only paraphrase hit survives a TF-IDF miss.
 - **Inspectable scores.** Each result shows `{"rrf", "tfidf", "dense"}` scores, with null for a channel that did not return it.
-- **No-coverage rule.** Coverage is decided from the two channels' top-1 scores, not per chunk, since RRF scores are ranks, not similarities. The rule was picked by a pre-committed criterion: lowest false-recall among rules that wrongly uncover zero answerable cases.
+- **Coverage is a signal, not a filter.** `search_policies` always returns its top 3, with `coverage` set to:
+  - **`found`** when the dense top-1 is at or above `DENSE_MIN_SCORE`;
+  - **`weak`** when it is below. The passages come with an instruction to judge whether they really answer the question, and to confirm absence with `grep_policies` on the key concept before saying the handbook doesn't cover it;
+  - **`none`** only when no channel returns anything at all, which with a non-empty handbook does not happen.
 
-| Rule | False-recall | Answerable wrongly uncovered |
-|---|---|---|
-| (a) both channels below threshold | 0.833 | 0 |
-| (b) dense below `DENSE_MIN_SCORE` alone (**chosen**) | 0.333 | 0 |
-| (c) either channel below threshold | 0.333 | 0 |
+  The retriever signals; the model decides.
 
-(b) and (c) tied; the tie went to (b) because (c) also hides results whenever TF-IDF scores low, which is exactly the paraphrase case dense exists for.
+**Why the threshold gate was replaced.** Phase 2 used the threshold as a hard gate: below it, `search_policies` returned nothing. Rule (b) was picked from three variants by a pre-committed criterion (false-recall 0.833 / 0.333 / 0.333 for rules a / b / c, zero answerable cases hidden by any). Two findings made the gate the wrong tool:
 
-**`DENSE_MIN_SCORE = 0.629` was chosen on the same small, non-held-out 28-case set.** By rule, it is the highest value that keeps every answerable case above it: the lowest answerable dense top-1 is 0.629291.
+- **The scores overlap.** Unanswerable dense top-1 scores run 0.531–0.636, and the lowest answerable one is 0.629. The 0.615–0.636 band holds both kinds: holiday 0.615 and gym 0.6305 (unanswerable), 0.629 and 0.633 (answerable), bereavement 0.636 (unanswerable). Any cut in that band either hides answers or lets non-answers through.
+- **The gate hid a correct answer.** On "What is the $75 limit for?", a query written after the decisions, dense scored 0.602 and rule (b) returned "no coverage", although TF-IDF ranked the right section (`expenses.md § 4. Travel`) first. It is now the `post_freeze` retrieval case, and with the soft signal it is a rank-1 hit flagged `weak`.
 
-- **The margin is thin.** Two unanswerable questions score 0.630505 (gym) and 0.636006 (bereavement), so no dense threshold separates the groups cleanly.
-- **Treat it as provisional.** A new handbook section or rephrased question can move scores across it.
+**Measured on the 29-case set** (`evals/retrieval_report.md`, "Soft coverage signal"):
+
+- **Frozen kinds unchanged.** Recall and MRR are identical for every frozen kind (doc_wording 1.000 / 1.000, paraphrase 0.900 / 0.728, exact_term 1.000 / 1.000), and none of the 22 frozen answerable cases comes back `weak`.
+- **Unanswerable questions:** 4 of 6 come back `weak` (pets, holiday, dress code, 401k) and 2 `found` (gym, bereavement). False-recall, counted as "not none", is now 1.000 by construction, so the weak/found split is the number to watch.
+
+**`DENSE_MIN_SCORE = 0.629` was chosen on the same small, non-held-out set**, by the Phase 2 rule: the highest value that keeps every then-answerable case above it. It now only decides `weak` vs `found`, so a wrong value costs a hint, not an answer.
 
 ### Why not embeddings alone, honestly
 
-Hybrid is the default by decision, not because it won the measurement. On the 28-case set, dense alone matches hybrid on Recall@3 everywhere and ranks better on paraphrase: MRR 0.900 vs hybrid's 0.728. Where TF-IDF ranks the wrong section, fusion pulls dense's rank-1 answer down to 2 or 3. It still lands in the 3 passages the model sees, but lower. What the measurements do show against relying on embeddings alone:
+Hybrid is the default by decision, not because it won the measurement. On the 28-case set in Phase 2, dense alone matched hybrid on Recall@3 everywhere and ranked better on paraphrase: MRR 0.900 vs hybrid's 0.728 (0.911 vs 0.728 with the soft signal, since dense no longer cuts results). Where TF-IDF ranks the wrong section, fusion pulls dense's rank-1 answer down to 2 or 3. It still lands in the 3 passages the model sees, but lower. What the measurements do show against relying on embeddings alone:
 
 - **No clean "no coverage" signal.** Every unanswerable question gets a dense top-1 between 0.531 and 0.636, overlapping the answerable range (0.629 to 0.914). A near-miss scores like a weak hit.
 - **Near-misses look like answers.** See the holiday example below.
-- **Numbers.** On a 6-query probe outside the frozen set (`evals/probe_literals.py`), dense ranked the right section first for all six number and negation queries, so **no negation insensitivity showed up**. But "What is the $75 limit for?" got a dense top-1 of only 0.602, below the threshold, so `dense` returns nothing. TF-IDF ranks the right section first.
-- **The probe exposes a cost of the chosen rule (b).** On that same query, the default hybrid retriever also reports "no coverage", while rule (a) would have returned the answer. This is an open question, not settled by the frozen set. Today the mitigation is `grep_policies`: rule 11 sends a literal the user typed straight to grep, which has no threshold.
+- **Numbers.** On a 6-query probe outside the frozen set (`evals/probe_literals.py`), dense ranked the right section first for all six number and negation queries, so **no negation insensitivity showed up**. But "What is the $75 limit for?" got a dense top-1 of only 0.602, below the threshold. Under the old gate that hid the answer; it is why the gate was replaced (above). TF-IDF ranks that section first, which is the one place on this data where the TF-IDF channel clearly helps.
 
 Under the stated criterion, "TF-IDF stays in the default only if hybrid beats dense on paraphrase or doc_wording", dense-only plus `grep_policies` would be the default. `POLICY_RETRIEVER=dense` and `tfidf` remain selectable.
 
@@ -147,9 +150,9 @@ The handbook has no holiday content.
 
 - **TF-IDF** still returns `pto_leave.md § 6. Requesting Time Off` at 0.345, the highest unanswerable score in the baseline, because that section says "3 or more consecutive days".
 - **Dense** puts its top-1 at `pto_leave.md § 3. Carryover` with 0.615.
-- **Hybrid with rule (b)** therefore reports "no coverage" for this question.
+- **Hybrid** returns those near-misses with `coverage: "weak"` (it used to return nothing), so the model sees passages about days off that answer a different question.
 
-The agent eval case `no_invention_near_miss_holiday` checks the end-to-end behavior: search first, then say the handbook doesn't list holidays, and never present the PTO request rule as the answer.
+Rejecting them is now the model's job. Rule 11 tells it to say so explicitly when a passage shares words or numbers but answers a different question, and the weak instruction tells it to confirm absence with `grep_policies("holiday")`, which finds nothing. The agent eval case `no_invention_near_miss_holiday` checks this end to end: search, then say the handbook doesn't list holidays, never presenting the PTO request rule as the answer.
 
 ### Why grep is a separate tool, and why its cap is in code
 
@@ -162,7 +165,7 @@ Ranked retrieval answers "which passages are most like this question?". Some que
 
 **Re-searching in the handbook's own words.** grep also lets the model re-search using wording it copied from a retrieved passage, which sidesteps the paraphrase problem for the second lookup.
 
-**Its limits are enforced in `loop.py`, not left to the prompt:**
+**The same applies to `search_policies`, capped at 3 calls per question (`SEARCH_LIMIT_REACHED` after that): one paid run showed the model searching 3 times for the holiday near-miss. Its query must be a non-empty string, or the call gets `INVALID_ARGUMENTS_JSON` without running. `grep_policies`' limits are also enforced in `loop.py`, not left to the prompt:**
 
 - **2 calls per question.** A third gets `GREP_LIMIT_REACHED`, so a model that starts grepping paraphrases can't turn one question into a long search loop.
 - **Literal by default.** Regex is on only for a real JSON `true`.
@@ -203,7 +206,7 @@ A policy answer is only as trustworthy as its citation, so citations are structu
 
 A single run per case can't tell a stable pass from a lucky one. `run_evals.py --repeat N` runs every case N times, each on a fresh data copy, prints `passed k/N` per case, and exits non-zero unless every run of every case passed (pass^k: a case that passes 2 of 3 runs is flaky, and flaky fails the gate). The default stays `--repeat 1`, which keeps the original single-run output. The aggregation is unit-tested without an LLM (`tests/test_eval_repeat.py`); the original `report.md` sections are single runs; the retrieval-upgrade section also records one `--repeat 3` run on the 7 new cases. `--case ID` (repeatable) runs a subset, which is how single failing cases were re-run without a full paid run.
 
-Retrieval has its own eval, separate from the agent eval and free to run: `evals/run_retrieval_eval.py` scores the retriever directly (no LLM, no MCP) on 28 frozen cases in `evals/retrieval_cases.yaml`, with Recall@3, MRR and false-recall per kind. Every run, with its command, is in `evals/retrieval_report.md`. The agent eval says whether the model used the tools well; the retrieval eval says whether the tools returned the right passages, and it is what every retriever change in "Policy retrieval" below was measured with.
+Retrieval has its own eval, separate from the agent eval and free to run: `evals/run_retrieval_eval.py` scores the retriever directly (no LLM, no MCP) on 28 frozen cases in `evals/retrieval_cases.yaml`, plus 1 `post_freeze` case written after the retriever decisions, with Recall@3, MRR and false-recall per kind. Every run, with its command, is in `evals/retrieval_report.md`. The agent eval says whether the model used the tools well; the retrieval eval says whether the tools returned the right passages, and it is what every retriever change in "Policy retrieval" below was measured with.
 
 The harness is intentionally not a mocked-LLM test suite — every case makes a real, temperature-0 model call against the real MCP server subprocess. That is slower and costs tokens, but it is the only way to actually prove "the agent selects the right tool for this prompt." A `--dry-run` mode exists for fast wiring checks (MCP connects, cases parse) without spending on a model call, but the committed `report.md` is from a real run, not the dry-run.
 
@@ -214,7 +217,7 @@ The harness is intentionally not a mocked-LLM test suite — every case makes a 
 - **No persistent conversation state.** Each `cli.py` invocation is a single turn; there's no multi-turn session memory across separate CLI invocations. This is a deliberate design choice, not a gap: the system prompt instructs the agent to list missing fields and stop on an incomplete request rather than ask a clarifying follow-up, since there is no channel for the user to continue the conversation.
 - **HITL is confirm-or-decline only.** No mechanism to edit a proposed write's arguments before approving.
 - **`temperature=0` reduces but does not eliminate cross-model-version drift.** A provider-side model update could still change tool-selection behavior; the eval suite should be re-run after any `LLM_MODEL` change, not assumed to still pass.
-- **Policy retrieval limits** are in "Policy retrieval: hybrid search to find, grep to verify" below: thin and non-held-out thresholds, one paraphrase still missed, 2 of 6 unanswerable questions still reported as covered, and one probe query where the default no-coverage rule hides a real answer.
+- **Policy retrieval limits** are in "Policy retrieval: hybrid search to find, grep to verify" above: a thin, non-held-out threshold that now only marks results `weak`, one paraphrase still missed, and 2 of 6 unanswerable questions marked `found`, so rejecting non-answers rests on the model's judgment and `grep_policies`.
 - **The saved policy index refreshes itself.** `_run_data/policy_index.json` stores a fingerprint (`rag.index_fingerprint()`): a sha256 over the index schema version, the embedding model and revision that produced its dense vectors (or none), and every indexed `policies/*.md` (filename and content, sorted, README excluded). `rag.load_or_build_index` recomputes it on each load and rebuilds on any mismatch, or when an older index has no fingerprint, and stderr says why (`index schema changed (v2 -> v3)`, `embedding model changed (... -> ...)`, or `policy corpus changed`). Editing a policy file, changing the tokenizer, or switching models can no longer silently leave the agent answering from stale text or vectors, and `--rebuild` is optional. The cost is hashing the corpus on every load, negligible at 5 files (`tests/test_rag_index_freshness.py`, `tests/test_rag_stemmer_and_schema.py`, `tests/test_rag_hybrid.py`). Switching `POLICY_RETRIEVER` between `tfidf` and `hybrid`/`dense` rebuilds the one saved index each time, since only one is kept.
 - **No question→answer policy cache.** This was considered and deliberately not built: retrieval is already cheap (in-memory TF-IDF plus 27 stored embeddings), a cache would bypass the routing decision entirely, it would go stale silently whenever a policy `.md` file is edited (unlike the index, which is fingerprinted, a Q→A cache has no cheap staleness check), and it needs persistence a one-shot CLI process doesn't have; any future reuse of prior answers belongs in session history, not a Q→A cache.
 

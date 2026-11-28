@@ -589,3 +589,132 @@ rule=either -> none
   the first counter-example and is recorded as an open question. The current mitigation
   is outside retrieval: prompt rule 11 sends a literal from the user's question ("$75")
   to `grep_policies`, which finds the line regardless of any threshold.
+
+## Soft coverage signal (replaces the threshold gate), 2026-11-27
+
+**Change:** `search_policies` no longer hides results. With `dense` and `hybrid` it always
+returns its top 3. `coverage` is `"weak"` when the dense top-1 is below
+`DENSE_MIN_SCORE` (0.629), with the instruction "These passages scored low and may not
+answer the question. Judge whether they actually answer it; before saying the handbook
+does not cover the topic, confirm with grep_policies on the key concept." It is
+`"found"` otherwise, and `"none"` only when no channel returns anything at all (an empty
+corpus). The three hard-filter rules (a)/(b)/(c) are removed. `tfidf` mode is unchanged.
+
+**Why:**
+- **Dense scores overlap.** Answerable and unanswerable dense top-1 scores overlap
+  (unanswerable 0.531–0.636, answerable from 0.629 on the frozen set), and the
+  0.615–0.636 band holds both kinds.
+- **The gate hid a correct answer.** On "What is the $75 limit for?" the gate hid a
+  correct TF-IDF rank-1 result (see "Probe" above).
+
+**New case:** `pf_75_limit`, kind `post_freeze`, is that probe query, **written after the
+Phase 2 decisions**. It played no part in choosing `DENSE_MIN_SCORE` or any rule. It is
+the only addition; no existing case changed. The set now has 29 cases, so overall numbers
+cover 23 answerable cases.
+
+**Reading the coverage numbers:**
+- **False-recall** (= not "none") is now 1.000 for dense and hybrid **by construction**:
+  "none" no longer fires on a real corpus. The useful signal for unanswerable questions
+  is the weak/found split.
+
+```
+python evals/run_retrieval_eval.py --retriever hybrid
+```
+
+```
+retriever=hybrid  k=3  cases=29  corpus_fingerprint=ebae64a2d125
+MIN_SCORE=0.05  DENSE_MIN_SCORE=0.629  coverage=soft (weak below DENSE_MIN_SCORE)  RRF_K=60  CHANNEL_DEPTH=10
+
+ID                               KIND          COVERAGE   HIT  TOP-1  TOP-1 CITATION
+--------------------------------------------------------------------------------------------------------------
+dw_pto_days_per_year             doc_wording   found        1  0.033  pto_leave.md § 2. Annual PTO Allowance
+dw_pto_carryover                 doc_wording   found        1  0.033  pto_leave.md § 3. Carryover
+dw_sick_days                     doc_wording   found        1  0.033  pto_leave.md § 4. Sick Leave
+dw_office_days_per_week          doc_wording   found        1  0.033  remote_work.md § 2. Standard Hybrid Schedule
+dw_travel_meal_limit             doc_wording   found        1  0.033  expenses.md § 4. Travel
+dw_expense_submission_window     doc_wording   found        1  0.033  expenses.md § 2. Submission Window
+dw_parental_eligibility          doc_wording   found        1  0.033  parental_leave.md § 2. Eligibility
+dw_benefits_enrollment_deadline  doc_wording   found        1  0.033  onboarding_checklist.md § 3. Week 2-4
+pp_wfh_allowance                 paraphrase    found        9  0.032  pto_leave.md § 2. Annual PTO Allowance
+pp_leave_for_baby                paraphrase    found        3  0.032  pto_leave.md § 6. Requesting Time Off
+pp_receipts_deadline             paraphrase    found        1  0.033  expenses.md § 2. Submission Window
+pp_work_from_another_country     paraphrase    found        1  0.033  remote_work.md § 6. International Remote Work
+pp_lose_unused_vacation          paraphrase    found        3  0.033  pto_leave.md § 2. Annual PTO Allowance
+pp_notice_for_week_off           paraphrase    found        1  0.032  pto_leave.md § 6. Requesting Time Off
+pp_drink_at_client_dinner        paraphrase    found        2  0.032  expenses.md § 2. Submission Window
+pp_first_week                    paraphrase    found        1  0.033  onboarding_checklist.md § 2. Week 1
+pp_business_class                paraphrase    found        1  0.033  expenses.md § 4. Travel
+pp_part_time_vacation            paraphrase    found        1  0.033  pto_leave.md § 5. Part-Time Accrual
+et_500_for                       exact_term    found        1  0.033  remote_work.md § 5. Equipment
+et_90_day_check_in               exact_term    found        1  0.033  onboarding_checklist.md § 4. 90-Day Check-In
+et_airline_lounge                exact_term    found        1  0.033  expenses.md § 5. Non-Reimbursable Items
+et_compliance_training_days      exact_term    found        1  0.033  onboarding_checklist.md § 2. Week 1
+un_pets_in_office                unanswerable  weak         -  0.031  remote_work.md § 2. Standard Hybrid Schedule
+un_holiday_three_days            unanswerable  weak         -  0.032  pto_leave.md § 3. Carryover
+un_gym_membership                unanswerable  found        -  0.033  expenses.md § 4. Travel
+un_dress_code                    unanswerable  weak         -  0.032  onboarding_checklist.md § 2. Week 1
+un_401k_match                    unanswerable  weak         -  0.016  expenses.md § 3. Approval Thresholds
+un_bereavement_days              unanswerable  found        -  0.032  remote_work.md § 3. Remote Days Requiring Approval
+pf_75_limit                      post_freeze   weak         1  0.033  expenses.md § 4. Travel
+--------------------------------------------------------------------------------------------------------------
+OVERALL      Recall@3=0.957  MRR=0.882  (n=23 answerable)   False-recall=1.000 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)   coverage found=8 weak=0 none=0
+paraphrase   Recall@3=0.900  MRR=0.728  (n=10)   coverage found=10 weak=0 none=0
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)   coverage found=4 weak=0 none=0
+post_freeze  Recall@3=1.000  MRR=1.000  (n=1)   coverage found=0 weak=1 none=0
+unanswerable False-recall=1.000  (n=6)   coverage found=2 weak=4 none=0
+top-1 score  answerable   min=0.032  median=0.033  max=0.033
+top-1 score  unanswerable min=0.016  median=0.032  max=0.033
+tfidf top-1  answerable   min=0.194  median=0.303  max=0.710
+tfidf top-1  unanswerable min=0.161  median=0.244  max=0.345
+dense top-1  answerable   min=0.602  median=0.713  max=0.914
+dense top-1  unanswerable min=0.531  median=0.609  max=0.636
+```
+
+Coverage per kind, hybrid (from the output above):
+
+| Kind | Recall@3 / MRR | found | weak | none |
+|---|---|---|---|---|
+| doc_wording (8) | 1.000 / 1.000 | 8 | 0 | 0 |
+| paraphrase (10) | 0.900 / 0.728 | 10 | 0 | 0 |
+| exact_term (4) | 1.000 / 1.000 | 4 | 0 | 0 |
+| post_freeze (1) | 1.000 / 1.000 | 0 | 1 | 0 |
+| unanswerable (6) | — | 2 (gym, bereavement) | 4 (pets, holiday, dress code, 401k) | 0 |
+
+- **Frozen kinds unchanged.** Recall and MRR for every frozen kind are identical to the
+  Phase 2 hybrid run, and no frozen answerable case comes back "weak".
+- **The $75 query is now a rank-1 hit,** flagged "weak" (dense top-1 0.602). The old
+  rule (b) returned nothing.
+- **What "weak" catches.** It flags 4 of 6 unanswerable questions, plus the one
+  post-freeze answerable query, so it does not by itself separate answerable from
+  unanswerable. The model decides, and is told to confirm absence with `grep_policies`.
+
+dense and tfidf on the same 29 cases, summary lines only:
+
+```
+python evals/run_retrieval_eval.py --retriever dense
+python evals/run_retrieval_eval.py --retriever tfidf
+```
+
+```
+== dense
+pf_75_limit                      post_freeze   weak         1  0.602  expenses.md § 4. Travel
+OVERALL      Recall@3=0.957  MRR=0.961  (n=23 answerable)   False-recall=1.000 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)   coverage found=8 weak=0 none=0
+paraphrase   Recall@3=0.900  MRR=0.911  (n=10)   coverage found=10 weak=0 none=0
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)   coverage found=4 weak=0 none=0
+post_freeze  Recall@3=1.000  MRR=1.000  (n=1)   coverage found=0 weak=1 none=0
+unanswerable False-recall=1.000  (n=6)   coverage found=2 weak=4 none=0
+== tfidf
+pf_75_limit                      post_freeze   found        1  0.225  expenses.md § 4. Travel
+OVERALL      Recall@3=0.826  MRR=0.783  (n=23 answerable)   False-recall=0.833 (n=6 unanswerable)   Uncovered answerable=0
+doc_wording  Recall@3=1.000  MRR=1.000  (n=8)   coverage found=8 weak=0 none=0
+paraphrase   Recall@3=0.600  MRR=0.500  (n=10)   coverage found=10 weak=0 none=0
+exact_term   Recall@3=1.000  MRR=1.000  (n=4)   coverage found=4 weak=0 none=0
+post_freeze  Recall@3=1.000  MRR=1.000  (n=1)   coverage found=1 weak=0 none=0
+unanswerable False-recall=0.833  (n=6)   coverage found=5 weak=0 none=1
+```
+
+Dense MRR on paraphrase is 0.911 here (0.900 in Phase 2) because dense no longer cuts
+results below the threshold: `pp_wfh_allowance`'s expected section is back in the ranking
+at rank 9, outside the top 3.
