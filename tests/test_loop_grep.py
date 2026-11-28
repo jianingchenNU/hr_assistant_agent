@@ -139,7 +139,10 @@ def test_rule_11_is_present_verbatim() -> None:
         "even if search_policies already returned no coverage. When confirming absence, search for the concept "
         "the user asked about (e.g. 'holiday'), never for a number. If the user asks whether the handbook "
         "mentions a word or term, or the question itself contains such a literal, call grep_policies directly "
-        "for it. Never pass a paraphrase to grep_policies. If a passage shares words or "
+        "for it. Never pass a paraphrase to grep_policies. A question that names an amount, limit, deadline or "
+        "other rule-like value without saying where it comes from (for example \"What's the 30-day rule?\") is a "
+        "handbook question: look it up with grep_policies or search_policies and answer from what you find, "
+        "instead of asking the user for more context. If a passage shares words or "
         "numbers with the question but answers a different question, say so explicitly and do not present it "
         "as the answer."
     )

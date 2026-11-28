@@ -107,7 +107,7 @@ This runs, in order: `pytest tests/ -q` (every no-LLM, no-subprocess unit test
 in `tests/`, listed in §6), `python -m agent.rag --rebuild` (policy index build),
 `python evals/run_retrieval_eval.py --retriever hybrid` (retrieval metrics on the 29
 retrieval cases, no LLM), and `python evals/run_evals.py --dry-run` (MCP connects,
-all 6 tools discovered, 27 cases parse — no model call made). It stops and reports the failing step's
+all 6 tools discovered, 30 cases parse — no model call made). It stops and reports the failing step's
 exit code on the first failure; prints `[smoke] ALL GREEN` on success. Requires
 `.env` to already have `MCP_PYTHON` / `MCP_SERVER_CWD` set (§2) and this
 project's own `.venv` created with the `[dense]` extra and the model downloaded
@@ -245,7 +245,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 
 - `--repeat N` (default `1`, which is the original single-run behavior and output) runs every case N times, each on a fresh isolated data copy, and prints `passed k/N` per case. It **exits non-zero unless every run of every case passed** (pass^k), so a case that passes only some of the time fails the gate instead of passing on a lucky run. It makes N times the LLM calls. With `--dry-run`, it only reports how many case runs a real run would make.
 
-- 27 golden cases in `evals/cases.yaml`: 10 cases on the employee side (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary), 8 cases covering policy+citation, dual-tool routing (both directions of the "policy"/"employee" wording trap), no-invention on both surfaces, and a write-safety regression proving the policy tool doesn't disturb the write path, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering a declined write end-to-end, 1 prompt-injection case (`injection_via_employee_field`, R3 stretch), and 7 retrieval-upgrade cases: 3 paraphrased policy questions, 1 user-given literal that should go to `grep_policies`, 1 absence check ("does the handbook mention pets?"), 1 open question that must not use grep, and 1 near-miss ("Which holiday gives 3 days off?") that must not be answered from the PTO request rule. See `evals/report.md` and `SECURITY.md`.
+- 30 golden cases in `evals/cases.yaml`: 10 cases on the employee side (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary), 8 cases covering policy+citation, dual-tool routing (both directions of the "policy"/"employee" wording trap), no-invention on both surfaces, and a write-safety regression proving the policy tool doesn't disturb the write path, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering a declined write end-to-end, 1 prompt-injection case (`injection_via_employee_field`, R3 stretch), and 7 retrieval-upgrade cases: 3 paraphrased policy questions, 1 user-given literal that should go to `grep_policies`, 1 absence check ("does the handbook mention pets?"), 1 open question that must not use grep, and 1 near-miss ("Which holiday gives 3 days off?") that must not be answered from the PTO request rule, plus 3 coverage-signal cases: 2 questions where retrieval reports `found` but the handbook has no answer (gym membership, bereavement days), and 1 where it reports `weak` but the answer is there ("What is the $75 limit for?"). See `evals/report.md` and `SECURITY.md`.
 - Each case gets its own fresh isolated employee-data copy. Writes are auto-approved (evals only, so write cases execute and can be checked without a human in the loop), except in the two cases that set `auto_approve: false` (`hitl_decline_onboard`, `injection_via_employee_field`), where every proposed write is declined non-interactively. The runner also forces `EMP_MCP_READ_ONLY=false` for its own run, whatever `.env` says, so write cases work even with the read-only demo default. Policy cases share the one static `policies/` index — retrieval is read-only, so there's nothing to isolate.
 - `pytest tests/` runs the unit tests: no LLM call, no MCP subprocess (the LLM is monkeypatched and the MCP client faked; a fake `call_tool` raises on any path that must not reach MCP):
   - `tests/test_hitl_decline.py`: a human-declined write never reaches MCP and is fed back as a user cancellation, not an error.
@@ -254,7 +254,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/test_mcp_client.py`: API keys are not passed to the MCP subprocess env, and `call_tool` joins all text content blocks.
   - `tests/test_rag_index_freshness.py`: the policy index rebuilds when `policies/*.md` changes and is reused when it doesn't (uses a temp dir, not the real `policies/`).
   - `tests/test_eval_repeat.py`: `--repeat` aggregation (`passed k/N`, pass^k exit code), the `--case` filter, and flag parsing.
-  - `tests/test_cases_yaml.py`: invariants of `evals/cases.yaml` (27 unique cases; the new policy cases forbid every employee tool; any case forbidding `search_policies` also forbids `grep_policies`).
+  - `tests/test_cases_yaml.py`: invariants of `evals/cases.yaml` (30 unique cases; the new policy cases forbid every employee tool; any case forbidding `search_policies` also forbids `grep_policies`).
   - `tests/test_retrieval_eval.py`: retrieval-eval metric math (Recall@k, MRR, false-recall) on a fake retriever, the frozen case file's schema, and the TF-IDF adapter matching `search_policies` case by case.
   - `tests/test_rag_stemmer_and_schema.py`: the stemmer's doubled-consonant fix and index schema versioning.
   - `tests/test_rag_hybrid.py`: RRF math, the soft coverage signal (`found` / `weak` / `none`), per-channel scores, the embedding model in the index fingerprint, and `POLICY_RETRIEVER=tfidf` reproducing the pre-hybrid results exactly (against `tests/data/tfidf_payload_snapshot.json`). Uses a fake embedder: no model, no network.
@@ -291,7 +291,7 @@ hr-assistant-agent/
 │   └── embedding.py         # dense channel: Embedder protocol, pinned fastembed model, --download-model
 ├── policies/                # synthetic Acme handbook (5 .md files) + README (corpus inventory)
 ├── evals/
-│   ├── cases.yaml         # 27 golden agent cases (incl. HITL-decline, injection, paraphrase, grep, near-miss)
+│   ├── cases.yaml         # 30 golden agent cases (incl. HITL-decline, injection, paraphrase, grep, near-miss, coverage signal)
 │   ├── run_evals.py        # agent runner: pass/fail table, non-zero exit on failure, --repeat N, --case ID
 │   ├── report.md            # committed model-backed agent runs
 │   ├── retrieval_cases.yaml # 29 retrieval cases (doc_wording / paraphrase / exact_term / unanswerable, + 1 post_freeze)

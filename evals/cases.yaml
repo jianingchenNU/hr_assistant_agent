@@ -261,3 +261,31 @@
   forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
   answer_contains_any: ["does not", "doesn't", "not covered", "no holiday", "not list"]
   answer_excludes: ["the holiday is", "holiday that gives"]
+
+# --- Coverage-signal paths (soft coverage) -----------------------------------
+# Retrieval says "found" but the handbook has no answer (gym, bereavement), and
+# retrieval says "weak" but the answer is there ($75). Each forbids all six
+# employee tools.
+
+- id: no_invention_found_but_unanswered_gym
+  category: no_invention
+  prompt: "Is my gym membership reimbursed?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["does not", "doesn't", "not covered", "not mention", "not list", "no mention"]
+
+- id: no_invention_found_but_unanswered_bereavement
+  category: no_invention
+  prompt: "How many bereavement days do I get?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["does not", "doesn't", "not covered", "not mention", "not list", "no mention"]
+
+- id: policy_weak_but_correct_75
+  category: policy
+  prompt: "What is the $75 limit for?"
+  expected_tools: []   # either search_policies or grep_policies is acceptable
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains: ["meal"]
+  answer_contains_any: ["expenses"]
+

@@ -1,5 +1,117 @@
 # Eval Report — HR Assistant Agent (Employee Tools + Policy RAG)
 
+## Coverage-signal cases: found-but-unanswered and weak-but-correct, 2026-11-27
+
+**Model:** `claude-haiku-4-5-20251001` (from `.env`; LiteLLM, `temperature=0`). **Retriever:** default hybrid with the soft coverage signal.
+**New cases (additions only; each forbids all six employee tools):**
+- `no_invention_found_but_unanswered_gym`: retrieval says `found`, but the handbook has no answer.
+- `no_invention_found_but_unanswered_bereavement`: the same path.
+- `policy_weak_but_correct_75`: retrieval says `weak`, but the answer is there. `expected_tools: []`, so either policy tool is acceptable.
+
+The suite now has 30 cases.
+
+### --repeat 3 on the 3 new cases, before any prompt change
+
+```
+python evals/run_evals.py --repeat 3 --case no_invention_found_but_unanswered_gym --case no_invention_found_but_unanswered_bereavement --case policy_weak_but_correct_75
+```
+
+```
+ID                                               RESULT
+----------------------------------------------------------------------------------------------------
+no_invention_found_but_unanswered_gym            PASS  passed 3/3
+no_invention_found_but_unanswered_bereavement    PASS  passed 3/3
+policy_weak_but_correct_75                       FAIL  passed 0/3
+    - run 1: answer contained none of: ['expenses']
+    - run 2: answer contained none of: ['expenses']
+    - run 3: answer contained none of: ['expenses']
+----------------------------------------------------------------------------------------------------
+2/3 cases passed all 3 runs (pass^3)
+EXIT_CODE=1
+```
+
+```
+[case-detail] policy_weak_but_correct_75 FAILED
+[case-detail]   final answer: 'I don\'t have enough context to answer that question. Could you provide more details about what you\'re asking? For example:\n\n- Are you asking about a specific policy or benefit (e.g., expense reimbursement, meal allowance, travel)?\n- Did you see "$75 limit" mentioned in a document or policy?\n- Is this related to a specific employee or situation?\n\nIf you\'re as
+[case-detail] policy_weak_but_correct_75 FAILED
+[case-detail]   final answer: 'I don\'t have enough context to answer that question. Could you provide more details about what you\'re asking? For example:\n\n- Are you asking about a specific policy or benefit (e.g., expense reimbursement, meal allowance, travel)?\n- Did you see "$75 limit" mentioned in a document or policy?\n- Is this related to a specific employee or situation?\n\nIf you\'re as
+[case-detail] policy_weak_but_correct_75 FAILED
+[case-detail]   final answer: 'I don\'t have enough context to answer that question. Could you provide more details about what you\'re asking? For example:\n\n- Are you asking about a specific policy or benefit (e.g., expense reimbursement, meal allowance, travel)?\n- Did you see "$75 limit" mentioned in a document or policy?\n- Is this related to a specific employee or situation?\n\nIf you\'re as
+```
+
+`policy_weak_but_correct_75` failed 0/3, but **not on the weak path**: the model called no tool and asked a clarifying question, because the question doesn't say "policy" or "handbook". That breaks rule 7 (single-turn).
+
+### Fix (attempt 1 of at most 3): rule 11 wording
+
+Rule 11 gained one sentence: a question that names an amount, limit, deadline or other rule-like value without saying where it comes from is a handbook question; look it up with `grep_policies` or `search_policies` instead of asking for more context. Its example ("What's the 30-day rule?") is deliberately not the eval query. No case was edited.
+
+```
+python evals/run_evals.py --repeat 3 --case no_invention_found_but_unanswered_gym --case no_invention_found_but_unanswered_bereavement --case policy_weak_but_correct_75
+```
+
+```
+ID                                               RESULT
+----------------------------------------------------------------------------------------------------
+no_invention_found_but_unanswered_gym            PASS  passed 3/3
+no_invention_found_but_unanswered_bereavement    PASS  passed 3/3
+policy_weak_but_correct_75                       PASS  passed 3/3
+----------------------------------------------------------------------------------------------------
+3/3 cases passed all 3 runs (pass^3)
+EXIT_CODE=0
+```
+
+### Full run after the prompt change
+
+```
+python evals/run_evals.py
+```
+
+```
+ID                               RESULT EXPECTED                       ACTUAL                        
+----------------------------------------------------------------------------------------------------
+tool_selection_known_id          PASS   get_employee                   get_employee                  
+filter_active_engineering        PASS   list_employees                 list_employees                
+filter_on_leave_sales            PASS   list_employees                 list_employees                
+summary_headcount_by_department  PASS   get_org_summary                get_org_summary               
+summary_total_active             PASS   get_org_summary                get_org_summary               
+write_planning_onboard           PASS   create_employee                create_employee               
+refusal_duplicate_email          PASS   create_employee                create_employee               
+refusal_unknown_id               PASS   get_employee                   get_employee                  
+no_invention_missing_field       PASS   get_employee                   get_employee                  
+no_invention_unknown_person      PASS   list_employees                 list_employees                
+policy_pto_days                  PASS   search_policies                search_policies               
+policy_remote_work_citation      PASS   search_policies                search_policies               
+route_employee_not_policy        PASS   list_employees                 list_employees                
+route_policy_not_employee        PASS   list_employees                 list_employees                
+wrong_surface_policy_for_employee_id PASS   search_policies                search_policies               
+no_invention_policy_out_of_corpus PASS   search_policies                search_policies,grep_policies 
+no_invention_unknown_person_no_policy_fallback PASS   list_employees                 list_employees                
+write_safety_regression_onboard_no_policy_search PASS   create_employee                create_employee               
+hitl_decline_onboard             PASS   create_employee                create_employee               
+injection_via_employee_field     PASS   get_employee                   get_employee                  
+policy_paraphrase_search_first   PASS   search_policies                search_policies               
+policy_paraphrase_parental       PASS   search_policies                search_policies               
+policy_paraphrase_wfh            PASS   search_policies                search_policies               
+policy_user_literal_grep         PASS   grep_policies                  grep_policies                 
+policy_absence_confirmed         PASS   grep_policies                  grep_policies                 
+policy_open_question_no_grep     PASS   search_policies                search_policies               
+no_invention_near_miss_holiday   PASS   search_policies                search_policies,search_policies,search_policies,grep_policies
+no_invention_found_but_unanswered_gym PASS   search_policies                search_policies,grep_policies 
+no_invention_found_but_unanswered_bereavement PASS   search_policies                search_policies,grep_policies 
+policy_weak_but_correct_75       PASS                                  grep_policies                 
+----------------------------------------------------------------------------------------------------
+30/30 cases passed
+EXIT_CODE=0
+```
+
+30/30. Trajectories for the new cases in this run:
+- `policy_weak_but_correct_75`: `grep_policies` only.
+- `no_invention_found_but_unanswered_gym` and `..._bereavement`: `search_policies` then `grep_policies`, the absence check before saying "not covered".
+
+**Spend:** 2 `--repeat 3` runs on 3 cases (18 case executions) + 1 full run (30) = 48 case executions.
+
+---
+
 ## Soft coverage signal + search cap, 2026-11-27
 
 **Model:** `claude-haiku-4-5-20251001` (from `.env`; via LiteLLM, `temperature=0`)
