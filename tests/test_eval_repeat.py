@@ -84,6 +84,21 @@ def test_select_cases_rejects_unknown_ids_before_any_run() -> None:
         run_evals.select_cases(CASES_FOR_FILTER, ["a", "typo"])
 
 
+# --- --split ---------------------------------------------------------------------
+
+
+def test_split_defaults_to_dev_and_loads_the_right_files() -> None:
+    assert run_evals._parse_args([]).split == "dev"
+    dev, heldout = run_evals._load_cases("dev"), run_evals._load_cases("heldout")
+    assert {c["split"] for c in dev} == {"dev"} and {c["split"] for c in heldout} == {"heldout"}
+    assert run_evals._load_cases("all") == dev + heldout
+
+
+def test_splits_are_counted_separately_never_merged() -> None:
+    assert run_evals._split_counts([("dev", True), ("dev", False)]) == ""
+    assert run_evals._split_counts([("dev", True), ("dev", False), ("heldout", True)]) == "  dev: 1/2\n  heldout: 1/1"
+
+
 def test_failure_details_go_to_stderr_only(capsys) -> None:
     failed = run_evals.CaseResult(
         case_id="x", passed=False, reasons=["r"], expected_tools=[], actual_tools=["grep_policies"],

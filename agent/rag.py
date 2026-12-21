@@ -700,7 +700,7 @@ GREP_POLICIES_TOOL_SPEC = {
             "string that will appear verbatim in the handbook: a term or value copied from a "
             "search_policies passage, or an amount, name or quoted term the user gave. Also use it "
             "to confirm the handbook does not mention a key concept before saying it is not "
-            "covered; search for the concept (e.g. 'holiday'), not for a number. Do NOT use it "
+            "covered; search for the concept (e.g. 'sabbatical'), not for a number. Do NOT use it "
             "with a paraphrase of the user's question; use search_policies for that. "
             "Case-insensitive and literal unless regex is true."
         ),
