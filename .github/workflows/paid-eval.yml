@@ -1,0 +1,55 @@
+# The model-backed eval. It costs money, so it never runs on its own: add the
+# label "paid-eval" to a PR, or start it by hand from the Actions tab.
+# Needs the repository secret ANTHROPIC_API_KEY. PRs from forks do not get it.
+name: paid-eval
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      split:
+        type: choice
+        options: [all, dev, heldout]
+        default: all
+      repeat:
+        description: Runs per case (cost scales with it)
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency: paid-eval # never two paid runs at once
+
+env:
+  MCP_SERVER_REF: v0.1.0 # keep in sync with README.md section 2a (tests/test_ci_config.py)
+
+jobs:
+  eval:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'paid-eval'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: jianingchenNU/Employee-Management-MCP-Server
+          ref: ${{ env.MCP_SERVER_REF }}
+          path: _server
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install both repos
+        run: |
+          python -m venv _server/.venv && _server/.venv/bin/pip install -e "./_server"
+          python -m venv .venv && .venv/bin/pip install -e ".[dense]"
+          .venv/bin/python -m agent.rag --download-model
+      - name: Eval
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_MODEL: claude-haiku-4-5-20251001
+          MCP_PYTHON: ${{ github.workspace }}/_server/.venv/bin/python
+          MCP_SERVER_CWD: ${{ github.workspace }}/_server
+          SPLIT: ${{ inputs.split || 'all' }}
+          REPEAT: ${{ inputs.repeat || '1' }}
+        run: .venv/bin/python evals/run_evals.py --split "$SPLIT" --repeat "$REPEAT"

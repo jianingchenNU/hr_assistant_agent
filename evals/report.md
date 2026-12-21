@@ -1,5 +1,15 @@
 # Eval Report — HR Assistant Agent (Employee Tools + Policy RAG)
 
+## Not yet run: stricter checker, leak-free prompt, held-out set
+
+After the runs below, the checker became stricter (`evals/checks.py`), prompt rules 1, 8, 9 and 11 lost the examples that quoted eval cases, 2 write cases were added, and a 10-case held-out set was created. **No model-backed run has been made since.** Every result below was scored by the earlier checker, which accepted some wrong answers (DESIGN.md, "Checking the checker"), so read them as history, not as the current pass rate.
+
+```
+python evals/run_evals.py --split all
+```
+
+---
+
 ## Coverage-signal cases: found-but-unanswered and weak-but-correct, 2026-11-27
 
 **Model:** `claude-haiku-4-5-20251001` (from `.env`; LiteLLM, `temperature=0`). **Retriever:** default hybrid with the soft coverage signal.

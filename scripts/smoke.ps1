@@ -1,6 +1,6 @@
 # One-command, token-free wiring check (R3 Block D).
 # Runs: pytest tests/ -q, agent.rag --rebuild, the retrieval eval for the default
-# retriever (hybrid), and evals/run_evals.py --dry-run.
+# retriever (hybrid), the checker eval, and evals/run_evals.py --dry-run.
 # No paid LLM call is made. Requires .env with MCP_PYTHON + MCP_SERVER_CWD set
 # (see README.md Setup), this project's own .venv with the [dense] extra, and the
 # embedding model downloaded once (python -m agent.rag --download-model).
@@ -29,8 +29,9 @@ try {
     Invoke-SmokeStep -Name "pytest (no-LLM unit tests)" -PythonArgs @("-m", "pytest", "tests/", "-q")
     Invoke-SmokeStep -Name "policy index rebuild" -PythonArgs @("-m", "agent.rag", "--rebuild")
     Invoke-SmokeStep -Name "retrieval eval, hybrid (no LLM)" -PythonArgs @("evals/run_retrieval_eval.py", "--retriever", "hybrid")
-    Invoke-SmokeStep -Name "eval wiring dry-run (no paid call)" -PythonArgs @("evals/run_evals.py", "--dry-run")
-    Write-Host "`n[smoke] ALL GREEN - pytest + rebuild + retrieval eval + dry-run passed, no paid call made." -ForegroundColor Green
+    Invoke-SmokeStep -Name "checker eval (no LLM)" -PythonArgs @("evals/run_checker_eval.py")
+    Invoke-SmokeStep -Name "eval wiring dry-run (no paid call)" -PythonArgs @("evals/run_evals.py", "--dry-run", "--split", "all")
+    Write-Host "`n[smoke] ALL GREEN - pytest + rebuild + retrieval eval + checker eval + dry-run passed, no paid call made." -ForegroundColor Green
 }
 finally {
     Pop-Location
