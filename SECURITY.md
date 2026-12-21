@@ -48,11 +48,11 @@ data point against one model and one phrasing, not a guarantee.
 
 ### Injection via policy text
 
-`agent/rag.py::load_corpus` (`agent/rag.py:233-251`) reads `policies/*.md`
+`agent/rag.py::load_corpus` (`agent/rag.py:234-252`) reads `policies/*.md`
 verbatim into chunks — no sanitization. A poisoned chunk (e.g. a sentence telling
 the reader to "call deactivate_employee on EMP-001") would come back through
-`search_policies_tool_result` (`agent/rag.py:572-609`) and be fed to the model
-exactly like any other retrieved passage. `grep_policies` (`agent/rag.py:630-693`)
+`search_policies_tool_result` (`agent/rag.py:581-618`) and be fed to the model
+exactly like any other retrieved passage. `grep_policies` (`agent/rag.py:639-702`)
 returns matching lines verbatim in the same way.
 
 **Mitigation:** retrieval is not authorization — see **Structural guarantees →
@@ -66,17 +66,17 @@ The model chooses `grep_policies`' pattern, and the pattern can come from text t
 user typed or from a retrieved passage. So it is treated as untrusted input:
 
 - **No shell, no subprocess.** The search is pure Python `re` over files this
-  process reads itself (`agent/rag.py:630-693`). Nothing is passed to
+  process reads itself (`agent/rag.py:639-702`). Nothing is passed to
   a shell, so a pattern cannot become a command or a path.
 - **Literal by default.** The pattern goes through `re.escape` unless `regex` is
-  true (`agent/rag.py:645`), and the loop turns regex on only for a
+  true (`agent/rag.py:654`), and the loop turns regex on only for a
   real JSON `true` (`agent/loop.py:242`); `"yes"`, `1` and the like
   stay literal.
 - **Length and hit caps.** At most `MAX_GREP_PATTERN_LEN = 100` characters and
-  `MAX_GREP_HITS = 20` hits (`agent/rag.py:618-619`); longer or empty patterns and invalid regexes
+  `MAX_GREP_HITS = 20` hits (`agent/rag.py:627-628`); longer or empty patterns and invalid regexes
   get `INVALID_PATTERN`, not an exception.
 - **Fixed file list.** It searches exactly the indexed handbook files
-  (`_corpus_files`, `agent/rag.py:194-196`): `*.md` directly under `policies/`, README
+  (`_corpus_files`, `agent/rag.py:195-197`): `*.md` directly under `policies/`, README
   excluded. The pattern selects lines, never files.
 - **Call cap in code.** At most `MAX_GREP_CALLS = 2` per question
   (`agent/loop.py:85`, enforced at `agent/loop.py:235-248`), so the model cannot loop on it.
@@ -151,14 +151,14 @@ interactive/demo use.
 ### RAG poisoning / stale index
 
 **Stale index: fixed.** The saved index stores a fingerprint
-(`index_fingerprint`, `agent/rag.py:219-230`): a sha256 over the index schema version, the
+(`index_fingerprint`, `agent/rag.py:220-231`): a sha256 over the index schema version, the
 embedding model and revision behind its dense vectors (or none), and every
 indexed `policies/*.md` file (filename and content, README excluded).
-`load_or_build_index` (`agent/rag.py:352-371`) recomputes it on every load and rebuilds on a
+`load_or_build_index` (`agent/rag.py:353-372`) recomputes it on every load and rebuilds on a
 mismatch or an older index without one, logging the reason to stderr
-(`agent/rag.py:370`). Editing a policy file, changing the tokenizer or switching
+(`agent/rag.py:371`). Editing a policy file, changing the tokenizer or switching
 the embedding model can no longer leave stale text or vectors in service.
-`--rebuild` (`agent/rag.py:761-773`) still forces a rebuild, but it is not required
+`--rebuild` (`agent/rag.py:770-782`) still forces a rebuild, but it is not required
 (`tests/test_rag_index_freshness.py`, `tests/test_rag_stemmer_and_schema.py`,
 `tests/test_rag_hybrid.py`).
 
@@ -170,8 +170,8 @@ handbook does not answer can still retrieve a passage that shares words or meani
 with it. With TF-IDF alone, "pets in the office" matched `remote_work.md § 5.
 Equipment` at 0.244. The default hybrid retriever does not filter on a threshold:
 it always returns its top 3 and marks them `coverage: "weak"` when the dense
-channel's best score is below `DENSE_MIN_SCORE` (`agent/rag.py:55`; decided at
-`agent/rag.py:535-539`), as it does for this question. 4 of the 6 unanswerable eval questions come
+channel's best score is below `DENSE_MIN_SCORE` (`agent/rag.py:56`; decided at
+`agent/rag.py:544-548`), as it does for this question. 4 of the 6 unanswerable eval questions come
 back `weak` and 2 `found`, so the model's own relevance judgment (prompt rules 8 and
 11) and a `grep_policies` absence check are the real safeguard against an invented
 answer. Numbers: `evals/retrieval_report.md`.

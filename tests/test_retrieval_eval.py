@@ -175,10 +175,33 @@ def test_committed_cases_are_valid_and_cite_real_sections() -> None:
     cases = rre.load_cases()
     real = {c.filename + " § " + c.section for c in rag.load_corpus()}
     assert {c["kind"] for c in cases} == set(rre.KINDS)
-    # 24 frozen at Phase 0, 4 exact_term added after Phase 1, 1 post_freeze added after Phase 2.
-    assert len(cases) == 29
+    # 24 frozen at Phase 0, 4 exact_term added after Phase 1, 1 post_freeze added after Phase 2,
+    # 26 short_literal added before the fallback retriever was run.
+    assert len(cases) == 55
     counts = {kind: sum(1 for c in cases if c["kind"] == kind) for kind in rre.KINDS}
-    assert counts == {"doc_wording": 8, "paraphrase": 10, "exact_term": 4, "post_freeze": 1, "unanswerable": 6}
+    assert counts == {"doc_wording": 8, "paraphrase": 10, "exact_term": 4, "post_freeze": 1, "short_literal": 26, "unanswerable": 6}
     for case in cases:
         for citation in case.get("expected_citations", []):
             assert citation in real, f"{case['id']}: {citation!r} is not a section in policies/"
+
+
+def test_short_literals_cover_every_section_and_occur_in_only_one() -> None:
+    """The selection rule for these cases, so they cannot be picked to favor a retriever."""
+    chunks = {rag.format_citation(c.filename, c.section): c.text.lower() for c in rag.load_corpus()}
+    cases = [c for c in rre.load_cases() if c["kind"] == "short_literal"]
+    for case in cases:
+        assert 1 <= len(case["query"].split()) <= 3, case["id"]
+        assert [name for name, text in chunks.items() if case["query"].lower() in text] == case["expected_citations"], case["id"]
+    assert {c["expected_citations"][0] for c in cases} == {name for name in chunks if "(document)" not in name}
+
+
+def test_comparison_reports_whether_each_switch_helped() -> None:
+    def case(name: str, rank: int | None, coverage: str) -> rre.CaseOutcome:
+        return rre.CaseOutcome(name, "paraphrase", rank, False, "A § 1", 0.5, coverage=coverage)
+
+    ranks = {"tfidf": (1, 2, 3), "dense": (4, 2, 1), "fallback": (1, 2, 3)}
+    runs = {}
+    for name, rs in ranks.items():
+        outcomes = [case(f"c{i}", r, "weak") for i, r in enumerate(rs)]
+        runs[name] = (outcomes, rre.summarize(outcomes, 3))
+    assert "switched on 3: better 1, same 1, worse 1" in rre.render_comparison(runs, 3)

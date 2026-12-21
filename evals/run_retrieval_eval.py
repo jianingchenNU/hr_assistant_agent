@@ -7,6 +7,7 @@ Report-only: always exits 0.
     python evals/run_retrieval_eval.py --retriever tfidf
     python evals/run_retrieval_eval.py --retriever dense
     python evals/run_retrieval_eval.py --retriever hybrid -k 5
+    python evals/run_retrieval_eval.py --retriever all      # one table: every retriever, every kind
 
 What is measured is what search_policies would actually hand the model:
 a result the tool would drop (e.g. below MIN_SCORE) does not count as a
@@ -46,8 +47,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import rag  # noqa: E402
 
 CASES_PATH = Path(__file__).parent / "retrieval_cases.yaml"
-KINDS = ("doc_wording", "paraphrase", "exact_term", "post_freeze", "unanswerable")
-ANSWERABLE_KINDS = ("doc_wording", "paraphrase", "exact_term", "post_freeze")
+ANSWERABLE_KINDS = ("doc_wording", "paraphrase", "exact_term", "post_freeze", "short_literal")
+KINDS = ANSWERABLE_KINDS + ("unanswerable",)
 RANK_DEPTH = 10  # MRR looks this deep; a first hit below it scores 0
 
 
@@ -231,13 +232,13 @@ def make_tfidf_retriever(index: rag.Index) -> Retriever:
 
 
 def make_search_retriever(index: rag.Index) -> Retriever:
-    """Dense / hybrid: calls rag.search() itself, the function search_policies
+    """Dense / hybrid / fallback: calls rag.search() itself, the function search_policies
     uses, so the eval scores exactly what the tool would return."""
 
     def _retrieve(query: str) -> RetrievalOutput:
         res = rag.search(query, index, k=RANK_DEPTH)
         best = res.ranking[0] if res.ranking else None
-        if index.retriever == "dense":
+        if index.retriever in ("dense", "fallback"):
             raw = res.channel_top1["dense"]
             top1_citation, top1_score = (raw[0], raw[1]) if raw else (None, 0.0)
         else:  # hybrid: the fused top-1, scored by RRF
@@ -267,6 +268,7 @@ RETRIEVERS: dict[str, Callable[[], Retriever]] = {
     "tfidf": lambda: make_tfidf_retriever(rag.build_index(rag.load_corpus())),
     "dense": lambda: make_search_retriever(_dense_index("dense")),
     "hybrid": lambda: make_search_retriever(_dense_index("hybrid")),
+    "fallback": lambda: make_search_retriever(_dense_index("fallback")),
 }
 
 
@@ -279,7 +281,7 @@ def _fmt(x: float | None) -> str:
 
 def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int) -> str:
     settings = f"MIN_SCORE={rag.MIN_SCORE}"
-    if retriever in ("dense", "hybrid"):
+    if retriever in ("dense", "hybrid", "fallback"):
         settings += f"  DENSE_MIN_SCORE={rag.DENSE_MIN_SCORE}"
     if retriever == "hybrid":
         settings += f"  coverage=soft (weak below DENSE_MIN_SCORE)  RRF_K={rag.RRF_K}  CHANNEL_DEPTH={rag.CHANNEL_DEPTH}"
@@ -327,15 +329,45 @@ def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int
     return "\n".join(lines)
 
 
+def render_comparison(runs: dict[str, tuple[list[CaseOutcome], dict]], k: int) -> str:
+    """Recall@k / MRR for every retriever and kind, then every case the
+    fallback switched on, with the rank each channel gave the right section."""
+    kinds = [kind for kind in ANSWERABLE_KINDS if any(s["by_kind"][kind]["n"] for _, s in runs.values())]
+    first = next(iter(runs.values()))[1]
+    lines = [f"Recall@{k} / MRR"]
+    lines.append(f"{'':<10}" + "".join(f"{f'{kind} ({first['by_kind'][kind]['n']})':>20}" for kind in kinds) + f"{'all (' + str(first['overall']['n_answerable']) + ')':>16}")
+    for name, (_, s) in runs.items():
+        cells = "".join(f"{_fmt(s['by_kind'][kind]['recall']) + ' / ' + _fmt(s['by_kind'][kind]['mrr']):>20}" for kind in kinds)
+        lines.append(f"{name:<10}{cells}{_fmt(s['overall']['recall']) + ' / ' + _fmt(s['overall']['mrr']):>16}")
+    if {"tfidf", "dense", "fallback"} <= runs.keys():
+        by_id = {name: {o.id: o for o in runs[name][0]} for name in ("tfidf", "dense")}
+        lines += ["", "Answerable cases where the dense top-1 was below DENSE_MIN_SCORE, so fallback used TF-IDF:"]
+        lines.append(f"{'ID':<32} {'KIND':<14} {'DENSE TOP-1':>11} {'DENSE RANK':>11} {'TF-IDF RANK':>12}")
+        switched = [o for o in runs["fallback"][0] if o.coverage == "weak" and o.kind in ANSWERABLE_KINDS]
+        for o in switched:
+            d, t = by_id["dense"][o.id].hit_rank, by_id["tfidf"][o.id].hit_rank
+            lines.append(f"{o.id:<32} {o.kind:<14} {o.top1_score:>11.3f} {d or 'miss':>11} {t or 'miss':>12}")
+        ranks = [(by_id["dense"][o.id].hit_rank or 99, by_id["tfidf"][o.id].hit_rank or 99) for o in switched]
+        lines.append(
+            f"switched on {len(switched)}: better {sum(t < d for d, t in ranks)}, same {sum(t == d for d, t in ranks)}, "
+            f"worse {sum(t > d for d, t in ranks)}"
+        )
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Retrieval eval for the policy retriever (no LLM, report-only)")
-    parser.add_argument("--retriever", choices=sorted(RETRIEVERS), default="tfidf")
+    parser.add_argument("--retriever", choices=[*sorted(RETRIEVERS), "all"], default="tfidf")
     parser.add_argument("-k", type=int, default=3, help="cutoff for Recall@k (default 3, what search_policies returns)")
     args = parser.parse_args(argv)
     if args.k < 1:
         parser.error("-k must be >= 1")
 
     cases = load_cases()
+    if args.retriever == "all":
+        runs = {name: evaluate(cases, RETRIEVERS[name](), args.k) for name in ("tfidf", "dense", "hybrid", "fallback")}
+        print(render_comparison(runs, args.k))
+        return 0
     outcomes, summary = evaluate(cases, RETRIEVERS[args.retriever](), args.k)
     print(render(outcomes, summary, retriever=args.retriever, k=args.k))
     return 0  # report-only for now

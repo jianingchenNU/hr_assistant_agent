@@ -5,8 +5,9 @@ Two channels over the same chunks:
   - TF-IDF (pure Python): exact on the handbook's own words and literals.
   - Dense embeddings (agent/embedding.py, optional "dense" extra): matches
     meaning when the user's words differ from the handbook's.
-POLICY_RETRIEVER picks tfidf, dense, or hybrid (the default), which fuses
-both channels' top CHANNEL_DEPTH with reciprocal rank fusion (RRF).
+POLICY_RETRIEVER picks tfidf, dense, hybrid (the default), which fuses both
+channels' top CHANNEL_DEPTH with reciprocal rank fusion (RRF), or fallback,
+which uses dense and switches to TF-IDF when the dense scores are low.
 
     python -m agent.rag --download-model       # one-time, pinned model download
     python -m agent.rag --rebuild              # (re)build the index from policies/*.md
@@ -45,7 +46,7 @@ INDEX_SCHEMA_VERSION = 3
 DEFAULT_TOP_K = 3
 MIN_SCORE = 0.05  # TF-IDF: below this, treat retrieval as "no coverage"
 
-RETRIEVERS = ("hybrid", "tfidf", "dense")
+RETRIEVERS = ("hybrid", "tfidf", "dense", "fallback")
 DEFAULT_RETRIEVER = "hybrid"
 
 # Dense channel threshold (cosine similarity of normalized embeddings), set by
@@ -372,7 +373,7 @@ def load_or_build_index(
 
 
 def needs_dense(retriever: str) -> bool:
-    return retriever in ("hybrid", "dense")
+    return retriever in ("hybrid", "dense", "fallback")
 
 
 def validate_retriever(retriever: str) -> str:
@@ -482,17 +483,19 @@ def search(
              when nothing clears it, else "found" (unchanged behavior).
     dense  - top k by dense cosine, never cut.
     hybrid - RRF over each channel's top CHANNEL_DEPTH, top k, never cut.
-    For dense and hybrid, coverage is a signal: "weak" when the dense top-1
-    is below dense_min_score, "none" only when no channel returned anything."""
+    fallback - dense, unless its top-1 is below dense_min_score; then the
+             TF-IDF ranking instead, if any chunk clears min_score.
+    For dense, hybrid and fallback, coverage is a signal: "weak" when the dense
+    top-1 is below dense_min_score, "none" only when no channel returned anything."""
     if dense_min_score is None:
         dense_min_score = DENSE_MIN_SCORE  # read at call time so the module constant stays authoritative
     mode = validate_retriever(index.retriever)
     top1: dict[str, tuple[str, float] | None] = {"tfidf": None, "dense": None}
 
-    tfidf = _tfidf_ranking(query, index) if mode in ("tfidf", "hybrid") else []
+    tfidf = _tfidf_ranking(query, index) if mode in ("tfidf", "hybrid", "fallback") else []
     if tfidf and tfidf[0][1] > 0:
         top1["tfidf"] = (_citation_of(index, tfidf[0][0]), tfidf[0][1])
-    dense = _dense_ranking(query, index) if mode in ("dense", "hybrid") else []
+    dense = _dense_ranking(query, index) if mode in ("dense", "hybrid", "fallback") else []
     if dense:
         top1["dense"] = (_citation_of(index, dense[0][0]), dense[0][1])
 
@@ -504,7 +507,13 @@ def search(
         ]
         return SearchResult(ranking[:k], ranking, "found" if ranking else "none", top1)
 
-    if mode == "dense":
+    if mode == "fallback" and dense and dense[0][1] < dense_min_score:
+        keyword = [(i, s) for i, s in tfidf[:CHANNEL_DEPTH] if s >= min_score]
+        if keyword:
+            ranking = [_chunk_result(index, i, s, {"rrf": None, "tfidf": round(s, 3), "dense": None}) for i, s in keyword]
+            return SearchResult(ranking[:k], ranking, "weak", top1)
+
+    if mode in ("dense", "fallback"):
         ranking = [
             _chunk_result(index, i, s, {"rrf": None, "tfidf": None, "dense": round(s, 3)})
             for i, s in dense[:CHANNEL_DEPTH]

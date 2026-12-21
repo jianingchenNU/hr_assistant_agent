@@ -281,3 +281,27 @@ def test_load_policy_index_never_falls_back_to_tfidf(corpus, monkeypatch) -> Non
         rag.load_policy_index("hybrid", corpus, corpus.parent / "i.json")
     with pytest.raises(ValueError, match="POLICY_RETRIEVER must be one of"):
         rag.load_policy_index("bm25", corpus, corpus.parent / "i.json")
+
+
+# --- fallback: dense first, TF-IDF when the dense scores are low -------------------
+
+
+def test_fallback_is_dense_while_the_dense_score_is_high_enough(corpus) -> None:
+    dense = rag.search("baby", _index(corpus, "dense"), dense_min_score=0.5)
+    fallback = rag.search("baby", _index(corpus, "fallback"), dense_min_score=0.5)
+    assert [r.citation() for r in fallback.ranking] == [r.citation() for r in dense.ranking]
+    assert fallback.coverage == "found" and fallback.results[0].scores["dense"] is not None
+
+
+def test_fallback_switches_to_keywords_when_the_dense_score_is_low(corpus) -> None:
+    keyword = rag.search("alcohol reimbursed", _index(corpus, "tfidf"))
+    fallback = rag.search("alcohol reimbursed", _index(corpus, "fallback"), dense_min_score=1.01)
+    assert [r.citation() for r in fallback.ranking] == [r.citation() for r in keyword.ranking]
+    assert fallback.coverage == "weak"
+    assert fallback.results[0].scores["tfidf"] is not None and fallback.results[0].scores["dense"] is None
+
+
+def test_fallback_stays_with_dense_when_no_keyword_matches(corpus) -> None:
+    """"baby" is not in the handbook: a weak semantic result beats none."""
+    fallback = rag.search("baby", _index(corpus, "fallback"), dense_min_score=1.01)
+    assert fallback.coverage == "weak" and fallback.results[0].citation() == "leave.md § 1. Parental Leave"
