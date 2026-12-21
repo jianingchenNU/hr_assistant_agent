@@ -22,5 +22,5 @@ jobs:
       - run: pip install -e ".[dense]"
       - run: python -m agent.rag --download-model
       - run: python evals/run_retrieval_eval.py --retriever all
-      - run: python evals/run_retrieval_eval.py --retriever dense
-      - run: python evals/run_retrieval_eval.py --retriever fallback
+      - run: python evals/run_retrieval_eval.py --retriever keyword_first
+      - run: python evals/run_retrieval_eval.py --retriever semantic_first

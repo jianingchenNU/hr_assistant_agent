@@ -6,8 +6,8 @@ Two channels over the same chunks:
   - Dense embeddings (agent/embedding.py, optional "dense" extra): matches
     meaning when the user's words differ from the handbook's.
 POLICY_RETRIEVER picks tfidf, dense, hybrid (the default), which fuses both
-channels' top CHANNEL_DEPTH with reciprocal rank fusion (RRF), or fallback,
-which uses dense and switches to TF-IDF when the dense scores are low.
+channels' top CHANNEL_DEPTH with reciprocal rank fusion (RRF), or one channel
+with the other as a backup for low scores: keyword_first or semantic_first.
 
     python -m agent.rag --download-model       # one-time, pinned model download
     python -m agent.rag --rebuild              # (re)build the index from policies/*.md
@@ -46,7 +46,7 @@ INDEX_SCHEMA_VERSION = 3
 DEFAULT_TOP_K = 3
 MIN_SCORE = 0.05  # TF-IDF: below this, treat retrieval as "no coverage"
 
-RETRIEVERS = ("hybrid", "tfidf", "dense", "fallback")
+RETRIEVERS = ("hybrid", "tfidf", "dense", "keyword_first", "semantic_first")
 DEFAULT_RETRIEVER = "hybrid"
 
 # Dense channel threshold (cosine similarity of normalized embeddings), set by
@@ -54,6 +54,11 @@ DEFAULT_RETRIEVER = "hybrid"
 # answerable case of evals/retrieval_cases.yaml above it. Chosen on that same
 # small dev set, which is NOT held out (see DESIGN.md).
 DENSE_MIN_SCORE = 0.629  # now only decides "weak" vs "found"; never removes results
+
+# keyword_first uses the dense channel when the TF-IDF top-1 is below this.
+# Chosen on evals/retrieval_cases.yaml itself, so its score there is optimistic,
+# and it is sensitive: only about 0.29 to 0.31 does this well (evals/retrieval_report.md).
+KEYWORD_MIN_SCORE = 0.30
 
 RRF_K = 60  # standard RRF constant: score(d) = sum over channels of 1 / (RRF_K + rank)
 CHANNEL_DEPTH = 10  # each channel's top-N that enters the fusion
@@ -373,7 +378,7 @@ def load_or_build_index(
 
 
 def needs_dense(retriever: str) -> bool:
-    return retriever in ("hybrid", "dense", "fallback")
+    return retriever != "tfidf"
 
 
 def validate_retriever(retriever: str) -> str:
@@ -483,37 +488,42 @@ def search(
              when nothing clears it, else "found" (unchanged behavior).
     dense  - top k by dense cosine, never cut.
     hybrid - RRF over each channel's top CHANNEL_DEPTH, top k, never cut.
-    fallback - dense, unless its top-1 is below dense_min_score; then the
-             TF-IDF ranking instead, if any chunk clears min_score.
-    For dense, hybrid and fallback, coverage is a signal: "weak" when the dense
-    top-1 is below dense_min_score, "none" only when no channel returned anything."""
+    keyword_first  - TF-IDF; if its top-1 is below KEYWORD_MIN_SCORE, dense
+             instead. The query is embedded only in that case.
+    semantic_first - dense; if its top-1 is below dense_min_score, TF-IDF
+             instead, provided any chunk clears min_score.
+    Except for tfidf, coverage is a signal: "weak" when the dense top-1 was
+    looked at and is below dense_min_score, "none" only when nothing came back."""
     if dense_min_score is None:
         dense_min_score = DENSE_MIN_SCORE  # read at call time so the module constant stays authoritative
     mode = validate_retriever(index.retriever)
     top1: dict[str, tuple[str, float] | None] = {"tfidf": None, "dense": None}
 
-    tfidf = _tfidf_ranking(query, index) if mode in ("tfidf", "hybrid", "fallback") else []
+    dense: list[tuple[int, float]] = []
+    if mode in ("dense", "hybrid", "semantic_first"):
+        dense = _dense_ranking(query, index)
+    switched = mode == "semantic_first" and bool(dense) and dense[0][1] < dense_min_score
+    tfidf = _tfidf_ranking(query, index) if mode in ("tfidf", "hybrid", "keyword_first") or switched else []
+    if mode == "keyword_first" and (not tfidf or tfidf[0][1] < KEYWORD_MIN_SCORE):
+        switched = True
+        dense = _dense_ranking(query, index)
     if tfidf and tfidf[0][1] > 0:
         top1["tfidf"] = (_citation_of(index, tfidf[0][0]), tfidf[0][1])
-    dense = _dense_ranking(query, index) if mode in ("dense", "hybrid", "fallback") else []
     if dense:
         top1["dense"] = (_citation_of(index, dense[0][0]), dense[0][1])
 
-    if mode == "tfidf":
+    if mode == "tfidf" or (mode == "keyword_first" and not switched) or (mode == "semantic_first" and switched):
         ranking = [
             _chunk_result(index, i, s, {"rrf": None, "tfidf": round(s, 3), "dense": None})
             for i, s in tfidf[:CHANNEL_DEPTH]
             if s >= min_score
         ]
-        return SearchResult(ranking[:k], ranking, "found" if ranking else "none", top1)
-
-    if mode == "fallback" and dense and dense[0][1] < dense_min_score:
-        keyword = [(i, s) for i, s in tfidf[:CHANNEL_DEPTH] if s >= min_score]
-        if keyword:
-            ranking = [_chunk_result(index, i, s, {"rrf": None, "tfidf": round(s, 3), "dense": None}) for i, s in keyword]
+        if mode != "semantic_first":
+            return SearchResult(ranking[:k], ranking, "found" if ranking else "none", top1)
+        if ranking:  # otherwise a weak semantic result beats none
             return SearchResult(ranking[:k], ranking, "weak", top1)
 
-    if mode in ("dense", "fallback"):
+    if mode != "hybrid":
         ranking = [
             _chunk_result(index, i, s, {"rrf": None, "tfidf": None, "dense": round(s, 3)})
             for i, s in dense[:CHANNEL_DEPTH]

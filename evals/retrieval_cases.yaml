@@ -18,7 +18,7 @@
 #                                      in choosing DENSE_MIN_SCORE or the coverage rule.
 #                       short_literal - answerable; 1-3 words copied from the handbook that occur
 #                                      in exactly one section, one query per numbered section.
-#                                      Written before the "fallback" retriever was ever run, to
+#                                      Written before the "semantic_first" retriever was ever run (it was then named "fallback"), to
 #                                      test it where keyword search should be strongest.
 #                       unanswerable - the handbook does not answer it
 #   expected_citations  answerable kinds only: exact "filename § section"
@@ -180,7 +180,7 @@
   query: "What is the $75 limit for?"
   expected_citations: ["expenses.md § 4. Travel"]
 
-# --- short_literal (one per numbered section; committed before the fallback retriever was run) ---
+# --- short_literal (one per numbered section; committed before the semantic_first retriever was run) ---
 
 - id: sl_expenses_1
   kind: short_literal
