@@ -1,0 +1,41 @@
+# One-off experiment on this branch only. Costs 20 case runs per push.
+name: exp-wfh-prompt-ab
+
+on:
+  push:
+    branches: [exp/wfh-prompt-ab]
+
+permissions:
+  contents: read
+
+concurrency: paid-eval # never two paid runs at once
+
+env:
+  MCP_SERVER_REF: 6983d4297c4128419c63efaedf4ec5a32dc4293c # keep in sync with README.md section 2a (tests/test_ci_config.py)
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: jianingchenNU/Employee-Management-MCP-Server
+          ref: ${{ env.MCP_SERVER_REF }}
+          path: _server
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install both repos
+        run: |
+          python -m venv _server/.venv && _server/.venv/bin/pip install -e "./_server"
+          python -m venv .venv && .venv/bin/pip install -e ".[dense]"
+          .venv/bin/python -m agent.rag --download-model
+      - name: Eval
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_MODEL: claude-haiku-4-5-20251001
+          MCP_PYTHON: ${{ github.workspace }}/_server/.venv/bin/python
+          MCP_SERVER_CWD: ${{ github.workspace }}/_server
+        run: .venv/bin/python experiments/wfh_prompt_ab.py
