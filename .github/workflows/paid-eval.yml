@@ -52,4 +52,12 @@ jobs:
           MCP_SERVER_CWD: ${{ github.workspace }}/_server
           SPLIT: ${{ inputs.split || 'all' }}
           REPEAT: ${{ inputs.repeat || '1' }}
-        run: .venv/bin/python evals/run_evals.py --split "$SPLIT" --repeat "$REPEAT"
+        run: .venv/bin/python evals/run_evals.py --split "$SPLIT" --repeat "$REPEAT" --out eval-results.jsonl
+      - name: Every answer, for a person to read
+        if: always()
+        run: cat eval-results.jsonl
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: eval-results
+          path: eval-results.jsonl

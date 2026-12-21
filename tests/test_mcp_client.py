@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.client.stdio import get_default_environment
 
+from agent import mcp_client
 from agent.config import Config
 from agent.mcp_client import McpClient, _mcp_env
 
@@ -113,3 +114,22 @@ def test_call_tool_error_text_joins_blocks() -> None:
 def test_call_tool_no_content() -> None:
     client = _client_with(_FakeSession([]))
     assert asyncio.run(client.call_tool("list_employees", {})) == ("", False)
+
+
+def test_a_server_that_does_not_answer_raises_instead_of_hanging(monkeypatch) -> None:
+    class Hanging:
+        async def call_tool(self, name, arguments):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(mcp_client, "TOOL_TIMEOUT_S", 0.01)
+    with pytest.raises(mcp_client.ToolUnavailableError, match="no answer from the MCP server within"):
+        asyncio.run(_client_with(Hanging()).call_tool("get_employee", {}))
+
+
+def test_a_closed_connection_raises_the_same_error() -> None:
+    class Closed:
+        async def call_tool(self, name, arguments):
+            raise ConnectionError("closed")
+
+    with pytest.raises(mcp_client.ToolUnavailableError, match="ConnectionError: closed"):
+        asyncio.run(_client_with(Closed()).call_tool("get_employee", {}))

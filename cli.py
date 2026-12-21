@@ -51,6 +51,11 @@ async def _run_once(prompt: str, *, auto_approve: bool, data_path: str | None) -
         for call in result.tool_calls:
             status = "declined" if call.declined else ("error" if call.result_is_error else "ok")
             print(f"[cli] tool call: {call.name}({call.arguments}) [{status}]", file=sys.stderr)
+        tokens = sum(c.input_tokens + c.output_tokens for c in result.llm_calls)
+        seconds = sum(c.latency_ms for c in result.llm_calls) / 1000
+        print(f"[cli] {len(result.llm_calls)} model calls, {seconds:.1f} s, {tokens} tokens", file=sys.stderr)
+        if result.aborted:
+            print(f"[cli] stopped early: {result.aborted}", file=sys.stderr)
         return result.final_answer
 
 
