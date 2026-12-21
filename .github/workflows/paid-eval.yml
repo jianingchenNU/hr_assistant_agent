@@ -22,7 +22,7 @@ permissions:
 concurrency: paid-eval # never two paid runs at once
 
 env:
-  MCP_SERVER_REF: v0.1.0 # keep in sync with README.md section 2a (tests/test_ci_config.py)
+  MCP_SERVER_REF: 6983d4297c4128419c63efaedf4ec5a32dc4293c # keep in sync with README.md section 2a (tests/test_ci_config.py)
 
 jobs:
   eval:

@@ -1,6 +1,6 @@
 # Free checks on every push and PR: no LLM call, no API key.
 # The agent and the Employee MCP server live in two repos, so this also installs
-# the server from scratch at the tag README.md tells people to clone, runs its
+# the server from scratch at the commit README.md tells people to use, runs its
 # own stdio tests, and connects the agent to it. The weekly run catches a new
 # dependency release breaking a fresh install when neither repo has changed.
 name: ci
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  MCP_SERVER_REF: v0.1.0 # keep in sync with README.md section 2a (tests/test_ci_config.py)
+  MCP_SERVER_REF: 6983d4297c4128419c63efaedf4ec5a32dc4293c # keep in sync with README.md section 2a (tests/test_ci_config.py)
 
 jobs:
   test:

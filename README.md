@@ -23,17 +23,18 @@ own dedicated venv and confirm it's healthy before moving on:
 
 ```bash
 cd ..
-git clone --branch v0.1.0 https://github.com/jianingchenNU/Employee-Management-MCP-Server.git
+git clone https://github.com/jianingchenNU/Employee-Management-MCP-Server.git
 cd Employee-Management-MCP-Server
+git checkout 6983d4297c4128419c63efaedf4ec5a32dc4293c
 python -m venv .venv
 .venv\Scripts\activate        # Windows
 pip install -e ".[dev]"        # adds pytest, needed for tests/test_smoke.py
 python -m pytest tests/test_smoke.py -v
 ```
 
-`v0.1.0` is the server version this agent is tested against (CI installs the same tag; see §6).
+That commit is the server version this agent is tested against (CI installs the same one; see §6).
 It caps the MCP SDK at `mcp<2`: SDK 2.x removed `mcp.server.fastmcp`, so an uncapped install
-cannot start the server. (git prints a "detached HEAD" note for a tag; that is expected.)
+cannot start the server. (git prints a "detached HEAD" note; that is expected.)
 
 Confirm the smoke tests are green. Then note this repo's **absolute path** —
 run `cd` alone (or `pwd`) to print it — you'll need it, plus
@@ -254,7 +255,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 
 - **Dev and held-out.** `cases.yaml` is the dev set: prompts are tuned against it. `cases_heldout.yaml` is never used for tuning and is always reported separately. `tests/test_prompt_leakage.py` fails if the system prompt or a policy tool description quotes a question, or gives away an expected citation, from either file.
 
-- **CI** (`.github/workflows/ci.yml`): on every push and PR, and weekly, installs the MCP server from its tag and this agent from scratch, runs both test suites and the checker eval, and connects the agent to the server (`--dry-run`). No LLM call and no API key. The paid eval is a separate workflow (`paid-eval.yml`) that only runs when someone adds the `paid-eval` label to a PR or starts it by hand.
+- **CI** (`.github/workflows/ci.yml`): on every push and PR, and weekly, installs the MCP server at its pinned commit and this agent from scratch, runs both test suites and the checker eval, and connects the agent to the server (`--dry-run`). No LLM call and no API key. The paid eval is a separate workflow (`paid-eval.yml`) that only runs when someone adds the `paid-eval` label to a PR or starts it by hand.
 
 - `--case ID` (repeatable) runs only the named cases, in file order, and combines with `--repeat` and `--dry-run`. An unknown id is an error before any paid call. For each failed case the runner also prints the full trajectory (tool arguments) and the final answer to stderr; the stdout table is unchanged.
 
@@ -272,7 +273,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/test_cases_yaml.py`: invariants of `evals/cases.yaml` (32 unique dev cases; every case checks the final answer; every write tool has a case where the write succeeds; expected citations exist in the handbook; any case forbidding `search_policies` also forbids `grep_policies`).
   - `tests/test_eval_checks.py`: the end-state diff, number and citation matching, statement wordings, case-file typo detection, and that the checker eval fails when a layer of checks is switched off.
   - `tests/test_prompt_leakage.py`: no eval question or expected citation is quoted in the prompt or the policy tool descriptions.
-  - `tests/test_ci_config.py`: README and CI use the same MCP server tag.
+  - `tests/test_ci_config.py`: README and CI use the same MCP server commit.
   - `tests/test_retrieval_eval.py`: retrieval-eval metric math (Recall@k, MRR, false-recall) on a fake retriever, the frozen case file's schema, and the TF-IDF adapter matching `search_policies` case by case.
   - `tests/test_rag_stemmer_and_schema.py`: the stemmer's doubled-consonant fix and index schema versioning.
   - `tests/test_rag_hybrid.py`: RRF math, the soft coverage signal (`found` / `weak` / `none`), per-channel scores, the embedding model in the index fingerprint, and `POLICY_RETRIEVER=tfidf` reproducing the pre-hybrid results exactly (against `tests/data/tfidf_payload_snapshot.json`). Uses a fake embedder: no model, no network.
@@ -334,7 +335,7 @@ hr-assistant-agent/
 │   ├── test_cases_yaml.py       # invariants of the two case files
 │   ├── test_eval_checks.py      # evals/checks.py and the checker eval
 │   ├── test_prompt_leakage.py   # eval questions are not quoted in the prompt
-│   ├── test_ci_config.py        # README and CI use the same MCP server tag
+│   ├── test_ci_config.py        # README and CI use the same MCP server commit
 │   ├── test_retrieval_eval.py   # retrieval-eval metric math and frozen case file
 │   ├── test_rag_stemmer_and_schema.py # stemmer fix, index schema versioning
 │   ├── test_rag_hybrid.py       # RRF, soft coverage signal, fingerprint, tfidf unchanged
