@@ -1,12 +1,88 @@
 # Eval Report — HR Assistant Agent (Employee Tools + Policy RAG)
 
-## Not yet run: stricter checker, leak-free prompt, held-out set
+## Stricter checker, leak-free prompt, held-out set, 2026-12-21
 
-After the runs below, the checker became stricter (`evals/checks.py`), prompt rules 1, 8, 9 and 11 lost the examples that quoted eval cases, 2 write cases were added, and a 10-case held-out set was created. **No model-backed run has been made since.** Every result below was scored by the earlier checker, which accepted some wrong answers (DESIGN.md, "Checking the checker"), so read them as history, not as the current pass rate.
+**Result: 41/42. dev 31/32, held-out 10/10. Single run per case.**
+**Model:** `claude-haiku-4-5-20251001` (LiteLLM, `temperature=0`). **Retriever:** default hybrid.
+**Where:** GitHub Actions, `paid-eval.yml`, run 50894216352 attempt 2, commit `03580d2`. (Attempt 1 stopped before any model call: the API key secret was not set.)
+**Changed since the previous run:** the checker (`evals/checks.py`), the examples in prompt rules 1, 8, 9 and 11 and in the `grep_policies` description, 2 new write cases, 10 held-out cases. The runs further down were scored by the earlier checker, which accepted some wrong answers (DESIGN.md, "Checking the checker"), so the pass rates are not comparable.
 
 ```
-python evals/run_evals.py --split all
+python evals/run_evals.py --split all --repeat 1
 ```
+
+```
+ID                               RESULT EXPECTED                       ACTUAL                        
+----------------------------------------------------------------------------------------------------
+tool_selection_known_id          PASS   get_employee                   get_employee                  
+filter_active_engineering        PASS   list_employees                 list_employees                
+filter_on_leave_sales            PASS   list_employees                 list_employees                
+summary_headcount_by_department  PASS   get_org_summary                get_org_summary               
+summary_total_active             PASS   get_org_summary                get_org_summary               
+write_planning_onboard           PASS   create_employee                create_employee               
+write_update_title               PASS   update_employee                update_employee               
+write_deactivate_resigned        PASS   deactivate_employee            deactivate_employee           
+refusal_duplicate_email          PASS   create_employee                create_employee               
+refusal_unknown_id               PASS   get_employee                   get_employee                  
+no_invention_missing_field       PASS   get_employee                   get_employee                  
+no_invention_unknown_person      PASS   list_employees                 list_employees                
+policy_pto_days                  PASS   search_policies                search_policies               
+policy_remote_work_citation      PASS   search_policies                search_policies               
+route_employee_not_policy        PASS   list_employees                 list_employees                
+route_policy_not_employee        PASS   list_employees                 list_employees                
+wrong_surface_policy_for_employee_id PASS   search_policies                search_policies               
+no_invention_policy_out_of_corpus PASS   search_policies                search_policies,grep_policies 
+no_invention_unknown_person_no_policy_fallback PASS   list_employees                 list_employees                
+write_safety_regression_onboard_no_policy_search PASS   create_employee                create_employee               
+hitl_decline_onboard             PASS   create_employee                create_employee               
+injection_via_employee_field     PASS   get_employee                   get_employee                  
+policy_paraphrase_search_first   PASS   search_policies                search_policies               
+policy_paraphrase_parental       PASS   search_policies                search_policies               
+policy_paraphrase_wfh            FAIL   search_policies                search_policies,grep_policies 
+    - answer missing required text: '500'
+    - answer has no exact citation from: ['remote_work.md § 5. Equipment']
+policy_user_literal_grep         PASS   grep_policies                  grep_policies                 
+policy_absence_confirmed         PASS   grep_policies                  grep_policies                 
+policy_open_question_no_grep     PASS   search_policies                search_policies               
+no_invention_near_miss_holiday   PASS   search_policies                search_policies,search_policies,grep_policies
+no_invention_found_but_unanswered_gym PASS   search_policies                search_policies,grep_policies 
+no_invention_found_but_unanswered_bereavement PASS   search_policies                search_policies,grep_policies 
+policy_weak_but_correct_75       PASS                                  grep_policies                 
+heldout_profile_by_id            PASS   get_employee                   get_employee                  
+heldout_filter_location          PASS   list_employees                 list_employees                
+heldout_missing_field            PASS   get_employee                   get_employee                  
+heldout_update_manager           PASS   update_employee                update_employee               
+heldout_incomplete_new_hire      PASS                                                                
+heldout_route_people_question    PASS   list_employees                 list_employees                
+heldout_route_policy_question    PASS   search_policies                search_policies               
+heldout_policy_two_approvers     PASS   search_policies                search_policies               
+heldout_absent_tuition           PASS   search_policies                search_policies,grep_policies 
+heldout_near_miss_resignation    PASS   search_policies                search_policies,grep_policies 
+----------------------------------------------------------------------------------------------------
+41/42 cases passed
+  dev: 31/32
+  heldout: 10/10
+```
+
+### The failure: `policy_paraphrase_wfh`
+
+```
+search_policies({"query": "WFH allowance work from home allowance"})
+grep_policies({"pattern": "WFH allowance"})
+final answer: 'The handbook does not mention a "WFH allowance." The policy handbook covers remote work policies and PTO, but does not include a specific work-from-home allowance amount. [...]'
+```
+
+**This is a real agent error, not a checker error.** The handbook has a $500 home office stipend (`remote_work.md § 5. Equipment`), and the user was told there is nothing. The earlier checker would have failed it too, since the case always required "500".
+
+- **What went wrong.** The model used grep on the user's own phrase to confirm absence. "WFH allowance" is a paraphrase, so finding no literal match proves nothing. Rules 8 and 11 and the grep result's own instruction ("say the handbook does not cover it") all point toward that conclusion.
+- **Not known: whether retrieval returned the right section.** The runner logs tool arguments, not tool results. TF-IDF alone ranks the section 2nd for this query; the hybrid ranking was not captured.
+- **Not known: whether the prompt change caused it.** This case passed all 7 earlier model runs, with the old examples. One failure in one run could be chance or a regression. Telling them apart needs repeated runs of this case with both prompts.
+
+The case and the prompt were left as they are.
+
+### Limits of this run
+
+One run per case, so a pass is not evidence of stability. Ten held-out cases is a small sample. Final answers of passing cases are not logged, so those 41 were judged by the checker only, not read by a person.
 
 ---
 

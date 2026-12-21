@@ -284,7 +284,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/fakes.py` (helpers, not tests): the scripted async LLM, strict fake MCP client and recording `confirm_write` the loop tests share. `tests/conftest.py` puts the repo root on `sys.path`.
 - Routing checks reuse the same `expected_tools`/`forbidden_tools` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory. Citations use `answer_cites`, which requires the exact citation string.
 - Prints a pass/fail table and **exits non-zero if any case fails** — this is a real CI-style gate, not a demo.
-- Committed, model-backed runs are in `evals/report.md`. The newest model-backed run is 2026-11-27 (30/30, single run, plus `--repeat 3` on the 10 newest cases). It was scored with the earlier, looser checker and prompt; **the current checker, prompt and held-out set have not been run against a model yet** (see the note at the top of the report). Further down, kept as history, is the original report: the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should.
+- Committed, model-backed runs are in `evals/report.md`. The newest is 2026-12-21: **41/42, dev 31/32, held-out 10/10**, one run per case. The failure is a real one: asked about the "WFH allowance", the agent said the handbook has none, though it has a $500 home office stipend. Earlier runs were scored by a looser checker and are not comparable. Further down, kept as history, is the original report: the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should.
 
 ## 7. Known limits
 
@@ -294,7 +294,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 - **1,000-employee scale, HTTP/SSE transport, and a web UI are out of scope** for this prototype.
 - **Single-turn by design.** The CLI is one prompt per invocation with no session memory; an incomplete request (e.g. onboarding with a missing field) gets a "here's what's missing" answer, not a clarifying follow-up question, since there's no way for the user to continue the conversation. Multi-turn session memory is a natural next step, not yet built.
 - **Retrieval signals, the model decides.** `search_policies` never hides results; it marks them `weak` when the dense score is low. On the retrieval eval, 4 of 6 unanswerable questions come back `weak` and 2 (gym membership, bereavement days) `found`, so the model's judgment (prompt rules 8 and 11) and `grep_policies` absence checks are what stop an invented answer. The threshold was chosen on the same small, non-held-out eval set. Details are in `evals/retrieval_report.md` and DESIGN.md.
-- **One paraphrase is still missed.** "How much is the WFH allowance?" doesn't retrieve the home office stipend section in the top 3 with any retriever (see `evals/retrieval_report.md`).
+- **One paraphrase is still missed.** "How much is the WFH allowance?" doesn't retrieve the home office stipend section in the top 3 with any retriever (see `evals/retrieval_report.md`). The agent often recovers by rewording its search, but not always: it failed this question in the 2026-12-21 run by treating "no literal match for the user's phrase" as proof of absence (`evals/report.md`).
 
 ## 8. Project layout
 
