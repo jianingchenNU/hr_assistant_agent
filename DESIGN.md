@@ -161,7 +161,9 @@ Ranked retrieval answers "which passages are most like this question?". Some que
 - "Does this exact amount appear?"
 - "Does the handbook mention pets anywhere?"
 
-**Absence is the clearest case.** A retriever always returns its *least dissimilar* passages, so it cannot prove a word is absent. A literal search over the files can.
+**Absence is the clearest case, for a word.** A retriever always returns its *least dissimilar* passages, so it cannot prove a word is absent. A literal search over the files can.
+
+**A missing word is not a missing topic.** The first version of this design treated the two as the same: the grep result told the model that no match means "not covered". That produced a real wrong answer (`evals/report.md`, 2026-12-21). For "How much is the WFH allowance?" the model searched "WFH allowance work from home allowance". The home office stipend section came 5th in the fused ranking, outside the top 3, because TF-IDF rewarded the repeated word "allowance" (PTO allowance) and the dense channel did not have the section in its top 10 at all. The dense top-1 was 0.643, above the 0.629 threshold, so coverage said `found` and nothing warned the model. It then grepped the user's phrase, got no match, and told the user the handbook has no such allowance. With one word fewer in the query the section ranks 2nd and the answer is right. So a no-match now asks for one more search in different words before the model may say "not covered" (rule 11 and the grep result's own instruction).
 
 **Re-searching in the handbook's own words.** grep also lets the model re-search using wording it copied from a retrieved passage, which sidesteps the paraphrase problem for the second lookup.
 

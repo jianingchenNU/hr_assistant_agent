@@ -74,11 +74,24 @@ final answer: 'The handbook does not mention a "WFH allowance." The policy handb
 
 **This is a real agent error, not a checker error.** The handbook has a $500 home office stipend (`remote_work.md § 5. Equipment`), and the user was told there is nothing. The earlier checker would have failed it too, since the case always required "500".
 
-- **What went wrong.** The model used grep on the user's own phrase to confirm absence. "WFH allowance" is a paraphrase, so finding no literal match proves nothing. Rules 8 and 11 and the grep result's own instruction ("say the handbook does not cover it") all point toward that conclusion.
-- **Not known: whether retrieval returned the right section.** The runner logs tool arguments, not tool results. TF-IDF alone ranks the section 2nd for this query; the hybrid ranking was not captured.
-- **Not known: whether the prompt change caused it.** This case passed all 7 earlier model runs, with the old examples. One failure in one run could be chance or a regression. Telling them apart needs repeated runs of this case with both prompts.
+### Cause: 10 runs with the old prompt, 10 with the new one
 
-The case and the prompt were left as they are.
+Same case, same model, alternating, with every tool result recorded (GitHub Actions run 50905344499, branch `exp/wfh-prompt-ab`; 50 model calls, 223,500 input and 4,360 output tokens).
+
+| Prompt | Passed | Search query the model wrote (same in all 10 runs) | Rank of the right section |
+|---|---|---|---|
+| old examples | 10/10 | `WFH allowance work from home` | 2 |
+| new examples | 0/10 | `WFH allowance work from home allowance` | 5 (top 3 are shown) |
+
+**Replacing the prompt examples caused the failure,** by changing the model's search query by one word. At `temperature=0` the 10 runs of each arm are near-copies, so this shows a repeatable effect of this prompt on this question, not a general pass rate.
+
+**The weakness was there before.** The old prompt passed because its query happened to rank the section 2nd:
+
+- Hybrid ranking for the new query: `pto_leave.md § 2` (PTO **allowance**), `remote_work.md § 6`, `pto_leave.md § 5`, `parental_leave.md § 2`, then the right section. The dense channel did not have it in its top 10.
+- Dense top-1 was 0.643, above `DENSE_MIN_SCORE` (0.629), so coverage was `found` and no `weak` warning was given.
+- The model then grepped "WFH allowance", got no match, and followed that result's instruction to say the handbook does not cover it.
+
+**Fix.** The old examples were not restored: they quoted eval questions. Instead, a grep with no match now asks the model to search once more in different words before it may say "not covered" (rule 11 and the `grep_policies` result). **Not yet verified with a model run.**
 
 ### Limits of this run
 

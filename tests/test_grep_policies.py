@@ -52,10 +52,7 @@ def test_term_only_in_readme_is_not_found(corpus) -> None:
     out = rag.grep_policies("zebras", policies_dir=corpus)
     assert out["coverage"] == "none"
     assert out["hits"] == []
-    assert out["instruction"] == (
-        "No line in the handbook matches this text. If this was the key concept, say the "
-        "handbook does not cover it; do not guess."
-    )
+    assert out["instruction"].startswith("No line in the handbook contains this exact text.")
 
 
 def test_regex_meals_optional_s(corpus) -> None:
@@ -163,3 +160,12 @@ def test_real_corpus_75_is_exactly_the_meals_line() -> None:
             ),
         }
     ]
+
+
+def test_no_match_is_not_presented_as_proof_that_the_topic_is_missing() -> None:
+    """"WFH allowance" has no literal match, but the handbook has a home office
+    stipend. The agent once stopped here and told the user there was nothing."""
+    result = rag.grep_policies("WFH allowance")
+    assert result["coverage"] == "none"
+    assert "search_policies again" in result["instruction"]
+    assert rag.grep_policies("home office stipend")["hits"][0]["citation"] == "remote_work.md § 5. Equipment"

@@ -673,7 +673,9 @@ def grep_policies(pattern: str, regex: bool = False, policies_dir: Path = POLICI
             "hits": [],
             "truncated": False,
             "instruction": (
-                "No line in the handbook matches this text. If this was the key concept, say the "
+                "No line in the handbook contains this exact text. The handbook may still cover the topic in "
+                "other words: unless you already have, call search_policies again with different wording (spell "
+                "out an abbreviation, try a synonym). If that does not answer the question either, say the "
                 "handbook does not cover it; do not guess."
             ),
         }
