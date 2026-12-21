@@ -159,6 +159,22 @@ Hybrid is the default by decision, not because it won the measurement. On the 28
 
 Under the stated criterion, "TF-IDF stays in the default only if hybrid beats dense on paraphrase or doc_wording", dense-only plus `grep_policies` would be the default. `POLICY_RETRIEVER=dense` and `tfidf` remain selectable.
 
+### One channel first, the other as backup
+
+Two more modes switch channels instead of fusing them: `keyword_first` (TF-IDF, dense if the best keyword score is low) and `semantic_first` (the reverse). On 49 answerable queries (`evals/retrieval_report.md`, 2026-12-21):
+
+| | Right section in top 3 | MRR | Query embedded |
+|---|---|---|---|
+| keyword only | 45 | 0.898 | never |
+| semantic only | 45 | 0.892 | always |
+| `hybrid` (RRF) | 48 | 0.924 | always |
+| `keyword_first` | 47 | 0.955 | 17 of 49 |
+| `semantic_first` | 47 | 0.953 | always |
+
+The three combinations are within one query of each other, so this set does not show a winner on accuracy. They differ in cost and in how easily they go wrong. `keyword_first` skips the embedding model for most queries and every result can be explained by shared words, but it depends on a keyword score threshold that only works in a narrow band (0.286 to 0.307), because correct and incorrect keyword scores overlap. `hybrid` has no switching threshold to get wrong and finds the section most often, at the price of always running both channels.
+
+`hybrid` stays the default. This also revises the argument above for dense alone: that comparison had no short queries quoting the handbook, which is where dense misses 3 of 26.
+
 ### The near-miss: "Which holiday gives 3 days off?"
 
 The handbook has no holiday content.
