@@ -4,6 +4,7 @@ and expose a minimal call surface the agent loop can drive.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -16,6 +17,13 @@ from mcp.client.stdio import stdio_client
 from .config import Config
 
 logger = logging.getLogger("hr_agent.mcp_client")
+
+TOOL_TIMEOUT_S = 30.0
+
+
+class ToolUnavailableError(RuntimeError):
+    """No answer from the MCP server: it timed out, crashed, or closed the
+    connection. Unlike a tool error, this does not say whether the call ran."""
 
 
 def _mcp_env(config: Config) -> dict[str, str]:
@@ -91,10 +99,16 @@ class McpClient:
         The text of every text-type content block is joined with "\\n";
         non-text blocks (images, resources) are ignored. On success, result
         is that text parsed as JSON, or the raw text if it is not JSON. On a
-        domain error (isError: true), result is the error text.
+        domain error (isError: true), result is the error text. Raises
+        ToolUnavailableError if the server does not answer.
         """
         assert self._session is not None, "McpClient used outside its context"
-        result = await self._session.call_tool(name, arguments)
+        try:
+            result = await asyncio.wait_for(self._session.call_tool(name, arguments), TOOL_TIMEOUT_S)
+        except asyncio.TimeoutError as exc:
+            raise ToolUnavailableError(f"no answer from the MCP server within {TOOL_TIMEOUT_S:g} s") from exc
+        except Exception as exc:
+            raise ToolUnavailableError(f"MCP connection failed: {type(exc).__name__}: {exc}") from exc
         text = "\n".join(
             block.text for block in (result.content or []) if getattr(block, "type", None) == "text"
         )

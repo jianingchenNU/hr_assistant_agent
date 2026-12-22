@@ -47,6 +47,21 @@ A decline also isn't misread downstream as a failure: the payload labels it a ca
 
 Auto-approve (`HITL_AUTO_APPROVE=true` / `--yes`) exists solely so `run_evals.py` can exercise the write path (create/duplicate-email/etc.) without a human present. It is off by default everywhere else, and both `README.md` and `.env.example` call it out as dangerous.
 
+## When something stops answering
+
+A run makes several model calls and may write in between, so a failure halfway must not hide what already happened. Before this was added, a 429 after a successful `create_employee` crashed the CLI. The user saw a stack trace, ran the request again, and got "duplicate email" for a record that had in fact been saved.
+
+| Failure | What happens |
+|---|---|
+| Model call fails with a transient error (408, 409, 429, 5xx, no connection) or takes over 60 s | Up to 5 attempts, waiting 2, 4, 8, 16 s plus jitter (`agent/llm.py`) |
+| Model still unavailable, or the error is permanent (bad key, bad request) | After a tool call: the run returns its trajectory, and the harness itself writes an answer listing the writes that were saved. Before any tool call: the error is raised, since there is nothing to report |
+| MCP server does not answer a **read** within 30 s | The model gets `TOOL_UNAVAILABLE` and may ask again |
+| MCP server does not answer a **write** within 30 s | The model gets `WRITE_OUTCOME_UNKNOWN`: do not repeat it, check the record. The harness never retries a write |
+
+Retries cover model calls only, because those have no side effects. Whether a write that got no answer went through is unknowable from this side, and repeating it could apply it twice.
+
+Every model call records its latency, attempts and tokens (`AgentResult.llm_calls`), and every MCP call its latency. The eval runner reports p50/p95 model time and total tokens, and `--out` saves every answer and trajectory. A run that broke for infrastructure reasons is marked `ERROR`, not `FAIL`: it still fails the gate, but it is not evidence about the agent.
+
 ## Malformed tool arguments
 
 Before any routing, `loop.py` parses each tool call's `arguments`. If they are not a JSON object, either because parsing fails or because they parse to something else (`[1]`, `"x"`, `3`), the call is **not executed**. It never reaches `search_policies`, `confirm_write` or MCP. Instead the model gets an observation it can act on:
@@ -210,7 +225,7 @@ A policy answer is only as trustworthy as its citation, so citations are structu
 
 The first checker (`_check_case`) looked at tool names and answer substrings. Feeding it deliberately wrong outcomes showed how much that let through: an invented phone number, "created successfully" after a duplicate-email error, "120 PTO days" for a case that wanted "20", and an extra `deactivate_employee` after a correct onboarding all passed.
 
-So the checker now has its own eval, `evals/run_checker_eval.py`. It is mutation testing applied to the grader: each case has one outcome that must pass and several that must fail (`evals/checker_fixtures.yaml`), plus generic mutants derived from the good one. On the 145 bad outcomes that apply to the original 30 cases, the old checker rejected 88 and the current one rejects all 145. Those outcomes were written by hand with the checker's weaknesses in mind, so the figure shows that known holes are closed, not that none remain. A new false pass found in a real run belongs in the fixtures file.
+So the checker now has its own eval, `evals/run_checker_eval.py`. It is mutation testing applied to the grader: each case has one outcome that must pass and several that must fail (`evals/checker_fixtures.yaml`), plus generic mutants derived from the good one. On the 145 bad outcomes that apply to the original 30 cases, the old checker rejected 88 and the current one rejects all 145. Those outcomes were written by hand with the checker's weaknesses in mind, so the figure shows that known holes are closed, not that none remain. A new false pass found in a real run belongs in the fixtures file. The first run that saved its answers produced two (`evals/report.md`, 2026-12-21), found only because a person read them.
 
 What changed in `evals/checks.py`:
 
@@ -236,7 +251,7 @@ The harness is intentionally not a mocked-LLM test suite — every case makes a 
 ## Production limits (honest)
 
 - **Whole-file JSON rewrite, inherited from the server.** The Employee MCP server loads its entire data file into memory at startup and atomically rewrites the whole file on every write (`store.py`: temp file + `os.replace`). This is safe against partial writes but not against concurrent writers. Eval and dry-run runs use a fresh per-case data copy specifically to sidestep this. The interactive CLI instead reuses one persistent default copy across invocations (`agent/config.py::prepare_isolated_data_copy(..., persist=True)`) so a user's changes stick around — but it is still a single-writer file behind the scenes, not a fix for concurrent access, and this prototype is not safe as a shared multi-user store.
-- **No retry/backoff on LLM calls.** A transient LiteLLM/provider error surfaces as an exception, not a retried call.
+- **A write with no answer is not resolved automatically.** The server has no idempotency key, so the harness cannot safely repeat a timed-out write or ask "did that one land?". It reports the outcome as unknown and tells the model to check the record (see "When something stops answering").
 - **No persistent conversation state.** Each `cli.py` invocation is a single turn; there's no multi-turn session memory across separate CLI invocations. This is a deliberate design choice, not a gap: the system prompt instructs the agent to list missing fields and stop on an incomplete request rather than ask a clarifying follow-up, since there is no channel for the user to continue the conversation.
 - **HITL is confirm-or-decline only.** No mechanism to edit a proposed write's arguments before approving.
 - **`temperature=0` reduces but does not eliminate cross-model-version drift.** A provider-side model update could still change tool-selection behavior; the eval suite should be re-run after any `LLM_MODEL` change, not assumed to still pass.

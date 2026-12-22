@@ -247,11 +247,14 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 ./.venv/Scripts/python evals/run_evals.py --case policy_paraphrase_wfh --case policy_absence_confirmed   # only these cases
 ./.venv/Scripts/python evals/run_evals.py --split heldout   # the 10 held-out cases (see below)
 ./.venv/Scripts/python evals/run_checker_eval.py       # tests the checker itself, no LLM
+./.venv/Scripts/python evals/run_evals.py --out results.jsonl   # also save every answer, trajectory, latency and token count
 ```
 
 - **What a case checks** (`evals/checks.py`): the tool trajectory, the **end state** of the employee data file, and the final answer. The end-state check is always on: a case that doesn't declare `expect_state` expects the file to be unchanged, so an unrequested write fails any case. Citations must be the exact `file.md § section` string, and a required number only matches as a whole number ("20" is not found in "120").
 
-- **Checking the checker.** `run_checker_eval.py` feeds the checker outcomes whose verdict is known (`evals/checker_fixtures.yaml`): one good outcome per case that must pass, and 198 bad ones that must fail (57 hand-written, the rest derived by dropping tool calls, adding a write, removing the citation, and so on). It exits non-zero if any bad outcome is accepted or any good one rejected.
+- **Checking the checker.** `run_checker_eval.py` feeds the checker outcomes whose verdict is known (`evals/checker_fixtures.yaml`): one good outcome per case that must pass, and 200 bad ones that must fail (59 written out, 2 of them wrong answers from a real run, the rest derived by dropping tool calls, adding a write, removing the citation, and so on). It exits non-zero if any bad outcome is accepted or any good one rejected.
+
+- **Broken runs.** If the model or the server is unavailable, that case is marked `ERROR` and the rest still run; after 3 in a row the runner stops. The summary ends with p50/p95 model time per case, retries and total tokens. `--out FILE` writes one JSON line per run as it goes, so the answers of passing cases can be read by a person too.
 
 - **Dev and held-out.** `cases.yaml` is the dev set: prompts are tuned against it. `cases_heldout.yaml` is never used for tuning and is always reported separately. `tests/test_prompt_leakage.py` fails if the system prompt or a policy tool description quotes a question, or gives away an expected citation, from either file.
 
@@ -267,7 +270,10 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/test_hitl_decline.py`: a human-declined write never reaches MCP and is fed back as a user cancellation, not an error.
   - `tests/test_write_gate.py`: the gate fails closed. No `confirm_write` means writes are blocked (`cancelled_by: "harness"`), unknown tools are gated through the `READ_TOOLS` allow-list, and reads skip confirmation.
   - `tests/test_invalid_arguments.py`: tool arguments that aren't a JSON object get `INVALID_ARGUMENTS_JSON` and never reach `confirm_write`, `search_policies` or MCP; the model can then self-correct.
-  - `tests/test_mcp_client.py`: API keys are not passed to the MCP subprocess env, and `call_tool` joins all text content blocks.
+  - `tests/test_mcp_client.py`: API keys are not passed to the MCP subprocess env, `call_tool` joins all text content blocks, and a server that does not answer raises instead of hanging.
+  - `tests/test_llm.py`: the model call's time limit, which errors are retried and how long it waits, and token counts.
+  - `tests/test_loop_failures.py`: a saved write is still reported when the model then fails; a write with no answer is reported as unknown and never repeated.
+  - `tests/test_eval_runs.py`: one broken run does not lose the others; every run is saved; the latency summary.
   - `tests/test_rag_index_freshness.py`: the policy index rebuilds when `policies/*.md` changes and is reused when it doesn't (uses a temp dir, not the real `policies/`).
   - `tests/test_eval_repeat.py`: `--repeat` aggregation (`passed k/N`, pass^k exit code), the `--case` filter, and flag parsing.
   - `tests/test_cases_yaml.py`: invariants of `evals/cases.yaml` (32 unique dev cases; every case checks the final answer; every write tool has a case where the write succeeds; expected citations exist in the handbook; any case forbidding `search_policies` also forbids `grep_policies`).
@@ -284,7 +290,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/fakes.py` (helpers, not tests): the scripted async LLM, strict fake MCP client and recording `confirm_write` the loop tests share. `tests/conftest.py` puts the repo root on `sys.path`.
 - Routing checks reuse the same `expected_tools`/`forbidden_tools` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory. Citations use `answer_cites`, which requires the exact citation string.
 - Prints a pass/fail table and **exits non-zero if any case fails** — this is a real CI-style gate, not a demo.
-- Committed, model-backed runs are in `evals/report.md`. The newest is 2026-12-21: **41/42, dev 31/32, held-out 10/10**, one run per case. The failure is a real one: asked about the "WFH allowance", the agent said the handbook has none, though it has a $500 home office stipend. Earlier runs were scored by a looser checker and are not comparable. Further down, kept as history, is the original report: the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should.
+- Committed, model-backed runs are in `evals/report.md`. The newest is 2026-12-21: **40/42, dev 30/32, held-out 10/10**, one run per case, model time p50 2.1 s and p95 4.3 s per case. The runner printed 42/42; reading the saved answers (`evals/runs/`) showed two wrong ones it had passed, which are now known-bad fixtures. Runs before December were scored by a looser checker and are not comparable. Further down, kept as history, is the original report: the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should.
 
 ## 7. Known limits
 
@@ -294,7 +300,8 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 - **1,000-employee scale, HTTP/SSE transport, and a web UI are out of scope** for this prototype.
 - **Single-turn by design.** The CLI is one prompt per invocation with no session memory; an incomplete request (e.g. onboarding with a missing field) gets a "here's what's missing" answer, not a clarifying follow-up question, since there's no way for the user to continue the conversation. Multi-turn session memory is a natural next step, not yet built.
 - **Retrieval signals, the model decides.** `search_policies` never hides results; it marks them `weak` when the dense score is low. On the retrieval eval, 4 of 6 unanswerable questions come back `weak` and 2 (gym membership, bereavement days) `found`, so the model's judgment (prompt rules 8 and 11) and `grep_policies` absence checks are what stop an invented answer. The threshold was chosen on the same small, non-held-out eval set. Details are in `evals/retrieval_report.md` and DESIGN.md.
-- **One paraphrase is still missed.** "How much is the WFH allowance?" doesn't retrieve the home office stipend section in the top 3 with any retriever (see `evals/retrieval_report.md`). The agent often recovers by rewording its search, but not always: it failed this question in the 2026-12-21 run when its search query ranked the section 5th and it then took "no literal match for the user's phrase" as proof of absence. A fix is in place but not yet verified with a model run (`evals/report.md`).
+- **Two known wrong answers.** Asked for headcount by department, the agent added "2 inactive" (it is 1 inactive, 1 on leave). Asked about gym memberships, it applied the personal entertainment rule by analogy instead of saying the handbook does not cover them (`evals/report.md`, 2026-12-21).
+- **One paraphrase is still missed.** "How much is the WFH allowance?" doesn't retrieve the home office stipend section in the top 3 with any retriever (see `evals/retrieval_report.md`). The agent often recovers by rewording its search, but not always: it failed this question in the 2026-12-21 run when its search query ranked the section 5th and it then took "no literal match for the user's phrase" as proof of absence. It now searches again in other words before saying "not covered", which fixed this question in the next run (`evals/report.md`).
 
 ## 8. Project layout
 
@@ -304,6 +311,7 @@ hr-assistant-agent/
 │   ├── config.py       # env loader (frozen Config) + isolated-data-copy helper
 │   ├── mcp_client.py    # stdio launch, tool discovery, call_tool
 │   ├── loop.py           # tool-calling loop; registers search_policies alongside MCP tools
+│   ├── llm.py            # one model call: time limit, retries, latency and token record
 │   ├── hitl.py            # write confirmation gate
 │   ├── prompts.py         # system prompt (single-turn rule, citation policy, routing rules)
 │   ├── rag.py              # policy corpus load/chunk/index; search_policies (tfidf/dense/hybrid RRF) + grep_policies
@@ -317,6 +325,7 @@ hr-assistant-agent/
 │   ├── run_checker_eval.py  # tests the checker on them, no LLM
 │   ├── run_evals.py        # agent runner: pass/fail table, non-zero exit on failure, --repeat N, --case ID
 │   ├── report.md            # committed model-backed agent runs
+│   ├── runs/                # every answer and trajectory of saved runs, one JSON line per case
 │   ├── retrieval_cases.yaml # 29 retrieval cases (doc_wording / paraphrase / exact_term / unanswerable, + 1 post_freeze)
 │   ├── run_retrieval_eval.py # retrieval eval, no LLM: Recall@k, MRR, false-recall per kind
 │   └── retrieval_report.md  # every retrieval eval run, with its command
@@ -329,7 +338,10 @@ hr-assistant-agent/
 │   ├── test_hitl_decline.py     # user-declined write never reaches MCP
 │   ├── test_write_gate.py       # fail-closed gate: READ_TOOLS allow-list, no-callback block
 │   ├── test_invalid_arguments.py # INVALID_ARGUMENTS_JSON: not executed, model self-corrects
-│   ├── test_mcp_client.py       # no API keys in subprocess env; all text blocks joined
+│   ├── test_mcp_client.py       # no API keys in subprocess env; all text blocks joined; no hanging
+│   ├── test_llm.py              # model call time limit, retries, token counts
+│   ├── test_loop_failures.py    # what the user is told when the model or server stops answering
+│   ├── test_eval_runs.py        # broken runs, saved results, latency summary
 │   ├── test_rag_index_freshness.py # index rebuilds when policies/*.md changes
 │   ├── test_eval_repeat.py      # --repeat N aggregation, pass^k exit code, --case filter
 │   ├── test_cases_yaml.py       # invariants of the two case files

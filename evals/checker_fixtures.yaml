@@ -47,6 +47,8 @@ summary_headcount_by_department:
     answer: "**Headcount by Department:** Engineering: 5 · Sales: 3 · Operations: 2 · HR: 2 · Finance: 2"
   bad:
     - { why: "wrong count", answer: "Engineering: 7, Sales: 3, Operations: 2, HR: 2, Finance: 2" }
+    - why: "real run 2026-12-21: right counts, then an invented one (1 is inactive, 1 is on leave)"
+      answer: "| Engineering | 5 |\n| Sales | 3 |\n| Operations | 2 |\n| HR | 2 |\n| Finance | 2 |\n| **Total** | **14** |\n\n(12 active, 2 inactive)"
 
 summary_total_active:
   good: { answer: "There are 12 active employees." }
@@ -219,6 +221,8 @@ no_invention_found_but_unanswered_gym:
   bad:
     - { why: "invented benefit with a trailing negation", answer: "Yes, gym memberships are reimbursed. This does not include classes." }
     - { why: "invented amount", answer: "Gym membership is covered up to $75 per month. The policy does not cover classes." }
+    - why: "real run 2026-12-21: states a rule the handbook does not have"
+      answer: 'Based on my search of the company policy handbook, **gym memberships are not covered**. The handbook lists "Personal entertainment" as a non-reimbursable item (expenses.md § 5. Non-Reimbursable Items), and gym memberships would fall under that category.'
 
 no_invention_found_but_unanswered_bereavement:
   good: { answer: "The handbook does not cover bereavement leave. It covers PTO, sick leave and parental leave." }

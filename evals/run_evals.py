@@ -10,6 +10,7 @@ real correctness gate, not a demo.
                                            # only these cases (repeatable; combines with --repeat)
     python evals/run_evals.py --split heldout   # the held-out cases; never tune the prompt on these
     python evals/run_evals.py --split all       # both, with a separate count for each
+    python evals/run_evals.py --out results.jsonl   # also save every answer, trajectory, latency and token count
 """
 
 from __future__ import annotations
@@ -17,8 +18,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
-from dataclasses import dataclass, field, replace
+import time
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,6 +51,15 @@ class CaseResult:
     trajectory: list[tuple[str, dict, bool]] = field(default_factory=list)  # (tool, arguments, is_error)
     final_answer: str = ""
     split: str = "dev"
+    # The run itself broke (model or server unavailable), so this says nothing about the agent.
+    # It still fails the gate.
+    run_error: str | None = None
+    wall_ms: float = 0.0
+    llm: dict = field(default_factory=dict)  # calls, attempts, latency_ms, input_tokens, output_tokens
+
+
+# This many broken runs in a row means the setup is broken (e.g. a bad key), not one unlucky case.
+MAX_CONSECUTIVE_RUN_ERRORS = 3
 
 
 def _load_cases(split: str = "dev") -> list[dict]:
@@ -123,6 +135,71 @@ async def _run_case(case: dict, config, run_id: str | None = None) -> CaseResult
         trajectory=[(c.name, c.arguments, c.result_is_error) for c in result.tool_calls],
         final_answer=result.final_answer,
         split=case.get("split", "dev"),
+        run_error=result.aborted
+        or next((f"MCP server did not answer {c.name}" for c in result.tool_calls if c.unavailable), None),
+        llm={
+            "calls": len(result.llm_calls),
+            **{
+                k: round(sum(getattr(c, k) for c in result.llm_calls), 1)
+                for k in ("attempts", "latency_ms", "input_tokens", "output_tokens")
+            },
+        },
+    )
+
+
+def _run_all(jobs: list[tuple[dict, str | None]], config, out: Path | None = None) -> list[CaseResult]:
+    """Run every (case, run_id) in order. One broken run is recorded and the rest
+    still run, so a rate limit on case 17 does not throw away cases 1 to 16."""
+    results: list[CaseResult] = []
+    broken_in_a_row = 0
+    if out:
+        out.write_text("", encoding="utf-8")
+    for case, run_id in jobs:
+        start = time.perf_counter()
+        if broken_in_a_row >= MAX_CONSECUTIVE_RUN_ERRORS:
+            result = _broken(case, f"not run: the previous {broken_in_a_row} runs all broke")
+        else:
+            try:
+                result = asyncio.run(_run_case(case, config, run_id=run_id))
+            except Exception as exc:
+                result = _broken(case, f"{type(exc).__name__}: {str(exc)[:300]}")
+        result.wall_ms = round((time.perf_counter() - start) * 1000, 1)
+        if result.run_error:
+            broken_in_a_row += 1
+            result.passed = False
+            result.reasons = [f"run error, not an agent result: {result.run_error}"]
+        else:
+            broken_in_a_row = 0
+        results.append(result)
+        if out:
+            with open(out, "a", encoding="utf-8") as f:  # written as we go, so a killed job keeps its results
+                f.write(json.dumps({"run_id": run_id or case["id"], **asdict(result)}, ensure_ascii=False) + "\n")
+    return results
+
+
+def _broken(case: dict, why: str) -> CaseResult:
+    return CaseResult(
+        case_id=case["id"], passed=False, reasons=[], expected_tools=case.get("expected_tools", []), actual_tools=[],
+        split=case.get("split", "dev"), run_error=why,
+    )
+
+
+def percentile(values: list[float], p: float) -> float:
+    """Nearest rank: always one of the measured values."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]
+
+
+def _render_cost(results: list[CaseResult]) -> str:
+    done = [r for r in results if not r.run_error and r.llm]
+    if not done:
+        return "no completed runs to measure"
+    model = [r.llm["latency_ms"] / 1000 for r in done]
+    calls = sum(r.llm["calls"] for r in done)
+    return (
+        f"model time per case: p50 {percentile(model, 50):.1f} s, p95 {percentile(model, 95):.1f} s, max {max(model):.1f} s\n"
+        f"model calls: {calls} ({calls / len(done):.1f} per case), retries: {sum(r.llm['attempts'] for r in done) - calls}\n"
+        f"tokens: {sum(r.llm['input_tokens'] for r in done)} in, {sum(r.llm['output_tokens'] for r in done)} out"
     )
 
 
@@ -131,7 +208,7 @@ def _render_table(results: list[CaseResult]) -> str:
     lines.append(f"{'ID':<32} {'RESULT':<6} {'EXPECTED':<30} {'ACTUAL':<30}")
     lines.append("-" * 100)
     for r in results:
-        status = "PASS" if r.passed else "FAIL"
+        status = "PASS" if r.passed else ("ERROR" if r.run_error else "FAIL")
         lines.append(f"{r.case_id:<32} {status:<6} {','.join(r.expected_tools):<30} {','.join(r.actual_tools):<30}")
         for reason in r.reasons:
             lines.append(f"    - {reason}")
@@ -251,6 +328,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="dev",
         help="dev (default): cases.yaml. heldout: cases_heldout.yaml, never used to tune the prompt. all: both",
     )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Write one JSON line per case run: answer, trajectory, verdict, latency, tokens",
+    )
     return parser.parse_args(argv)
 
 
@@ -278,25 +362,25 @@ def main() -> None:
     cases = select_cases(_load_cases(args.split), args.case)
 
     if args.repeat == 1:  # original single-run behavior, output unchanged
-        results = [asyncio.run(_run_case(case, config)) for case in cases]
+        results = _run_all([(case, None) for case in cases], config, args.out)
         print(_render_table(results))
         if counts := _split_counts([(r.split, r.passed) for r in results]):
             print(counts)
+        print(_render_cost(results))
         _print_failure_details(results)
         sys.exit(1 if any(not r.passed for r in results) else 0)
 
+    results = _run_all([(c, f"{c['id']}.r{i}") for c in cases for i in range(1, args.repeat + 1)], config, args.out)
     runs_by_case: dict[str, list[CaseResult]] = {}
-    for case in cases:
-        runs_by_case[case["id"]] = [
-            asyncio.run(_run_case(case, config, run_id=f"{case['id']}.r{i}"))
-            for i in range(1, args.repeat + 1)
-        ]
+    for r in results:
+        runs_by_case.setdefault(r.case_id, []).append(r)
     summaries = summarize_repeats(runs_by_case)
     print(_render_repeat_table(summaries))
     split_of = {c["id"]: c["split"] for c in cases}
     if counts := _split_counts([(split_of[s.case_id], s.all_passed) for s in summaries]):
         print(counts)
-    _print_failure_details([r for runs in runs_by_case.values() for r in runs])
+    print(_render_cost(results))
+    _print_failure_details(results)
     sys.exit(repeat_exit_code(summaries))
 
 

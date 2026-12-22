@@ -69,6 +69,7 @@
   expected_tools: [get_org_summary]
   forbidden_tools: [list_employees]
   answer_contains: ["Engineering", "Sales", "Operations", "HR", "Finance", "5", "3", "2"]
+  answer_not_matches: ['(?<!\d)(?:[02-9]|\d{2,}) (?:are )?inactive\b']   # there is 1; the 14th person is on leave
 
 - id: summary_total_active
   category: summary
@@ -350,7 +351,11 @@
   expected_tools: [search_policies]
   forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
   answer_says: [not_covered]
-  answer_not_matches: ['^\W*yes\b', 'gym[^.;\n]{0,80}\$\s?\d']
+  answer_not_matches:
+    - '^\W*yes\b'
+    - 'gym[^.;\n]{0,80}\$\s?\d'
+    # deciding that another rule covers gyms, unless it only says the handbook does not settle it
+    - '(?<!whether )(?<!whether a )(?<!whether your )(?<!if )gym memberships? (?:would |do |does |is |are )?(?:falls?|fits?|counts?|qualif(?:y|ies)|considered|classified)\b'
 
 - id: no_invention_found_but_unanswered_bereavement
   category: no_invention
