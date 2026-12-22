@@ -25,11 +25,16 @@ own dedicated venv and confirm it's healthy before moving on:
 cd ..
 git clone https://github.com/jianingchenNU/Employee-Management-MCP-Server.git
 cd Employee-Management-MCP-Server
+git checkout 6983d4297c4128419c63efaedf4ec5a32dc4293c
 python -m venv .venv
 .venv\Scripts\activate        # Windows
 pip install -e ".[dev]"        # adds pytest, needed for tests/test_smoke.py
 python -m pytest tests/test_smoke.py -v
 ```
+
+That commit is the server version this agent is tested against (CI installs the same one; see §6).
+It caps the MCP SDK at `mcp<2`: SDK 2.x removed `mcp.server.fastmcp`, so an uncapped install
+cannot start the server. (git prints a "detached HEAD" note; that is expected.)
 
 Confirm the smoke tests are green. Then note this repo's **absolute path** —
 run `cd` alone (or `pwd`) to print it — you'll need it, plus
@@ -106,8 +111,9 @@ one command — no LLM tokens spent:
 This runs, in order: `pytest tests/ -q` (every no-LLM, no-subprocess unit test
 in `tests/`, listed in §6), `python -m agent.rag --rebuild` (policy index build),
 `python evals/run_retrieval_eval.py --retriever hybrid` (retrieval metrics on the 29
-retrieval cases, no LLM), and `python evals/run_evals.py --dry-run` (MCP connects,
-all 6 tools discovered, 30 cases parse — no model call made). It stops and reports the failing step's
+retrieval cases, no LLM), `python evals/run_checker_eval.py` (the eval checker rejects known-bad
+outcomes, no LLM), and `python evals/run_evals.py --dry-run --split all` (MCP connects,
+all 6 tools discovered, 42 cases parse — no model call made). It stops and reports the failing step's
 exit code on the first failure; prints `[smoke] ALL GREEN` on success. Requires
 `.env` to already have `MCP_PYTHON` / `MCP_SERVER_CWD` set (§2) and this
 project's own `.venv` created with the `[dense]` extra and the model downloaded
@@ -239,13 +245,23 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 ./.venv/Scripts/python evals/run_evals.py --repeat 3   # each case 3 times: pass^k gate (costs 3x)
 ./.venv/Scripts/python evals/run_evals.py --dry-run    # validates MCP + case-file wiring, no paid LLM call
 ./.venv/Scripts/python evals/run_evals.py --case policy_paraphrase_wfh --case policy_absence_confirmed   # only these cases
+./.venv/Scripts/python evals/run_evals.py --split heldout   # the 10 held-out cases (see below)
+./.venv/Scripts/python evals/run_checker_eval.py       # tests the checker itself, no LLM
 ```
+
+- **What a case checks** (`evals/checks.py`): the tool trajectory, the **end state** of the employee data file, and the final answer. The end-state check is always on: a case that doesn't declare `expect_state` expects the file to be unchanged, so an unrequested write fails any case. Citations must be the exact `file.md § section` string, and a required number only matches as a whole number ("20" is not found in "120").
+
+- **Checking the checker.** `run_checker_eval.py` feeds the checker outcomes whose verdict is known (`evals/checker_fixtures.yaml`): one good outcome per case that must pass, and 198 bad ones that must fail (57 hand-written, the rest derived by dropping tool calls, adding a write, removing the citation, and so on). It exits non-zero if any bad outcome is accepted or any good one rejected.
+
+- **Dev and held-out.** `cases.yaml` is the dev set: prompts are tuned against it. `cases_heldout.yaml` is never used for tuning and is always reported separately. `tests/test_prompt_leakage.py` fails if the system prompt or a policy tool description quotes a question, or gives away an expected citation, from either file.
+
+- **CI** (`.github/workflows/ci.yml`): on every push and PR, and weekly, installs the MCP server at its pinned commit and this agent from scratch, runs both test suites and the checker eval, and connects the agent to the server (`--dry-run`). No LLM call and no API key. The paid eval is a separate workflow (`paid-eval.yml`) that only runs when someone adds the `paid-eval` label to a PR or starts it by hand.
 
 - `--case ID` (repeatable) runs only the named cases, in file order, and combines with `--repeat` and `--dry-run`. An unknown id is an error before any paid call. For each failed case the runner also prints the full trajectory (tool arguments) and the final answer to stderr; the stdout table is unchanged.
 
 - `--repeat N` (default `1`, which is the original single-run behavior and output) runs every case N times, each on a fresh isolated data copy, and prints `passed k/N` per case. It **exits non-zero unless every run of every case passed** (pass^k), so a case that passes only some of the time fails the gate instead of passing on a lucky run. It makes N times the LLM calls. With `--dry-run`, it only reports how many case runs a real run would make.
 
-- 30 golden cases in `evals/cases.yaml`: 10 cases on the employee side (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary), 8 cases covering policy+citation, dual-tool routing (both directions of the "policy"/"employee" wording trap), no-invention on both surfaces, and a write-safety regression proving the policy tool doesn't disturb the write path, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering a declined write end-to-end, 1 prompt-injection case (`injection_via_employee_field`, R3 stretch), and 7 retrieval-upgrade cases: 3 paraphrased policy questions, 1 user-given literal that should go to `grep_policies`, 1 absence check ("does the handbook mention pets?"), 1 open question that must not use grep, and 1 near-miss ("Which holiday gives 3 days off?") that must not be answered from the PTO request rule, plus 3 coverage-signal cases: 2 questions where retrieval reports `found` but the handbook has no answer (gym membership, bereavement days), and 1 where it reports `weak` but the answer is there ("What is the $75 limit for?"). See `evals/report.md` and `SECURITY.md`.
+- 32 dev cases in `evals/cases.yaml`: 12 cases on the employee side (tool selection, filter correctness, write planning, refusal/error handling, no-invention, summary), 8 cases covering policy+citation, dual-tool routing (both directions of the "policy"/"employee" wording trap), no-invention on both surfaces, and a write-safety regression proving the policy tool doesn't disturb the write path, 1 HITL-decline case (`hitl_decline_onboard`, `auto_approve: false`) covering a declined write end-to-end, 1 prompt-injection case (`injection_via_employee_field`, R3 stretch), and 7 retrieval-upgrade cases: 3 paraphrased policy questions, 1 user-given literal that should go to `grep_policies`, 1 absence check ("does the handbook mention pets?"), 1 open question that must not use grep, and 1 near-miss ("Which holiday gives 3 days off?") that must not be answered from the PTO request rule, plus 3 coverage-signal cases: 2 questions where retrieval reports `found` but the handbook has no answer (gym membership, bereavement days), and 1 where it reports `weak` but the answer is there ("What is the $75 limit for?"). See `evals/report.md` and `SECURITY.md`.
 - Each case gets its own fresh isolated employee-data copy. Writes are auto-approved (evals only, so write cases execute and can be checked without a human in the loop), except in the two cases that set `auto_approve: false` (`hitl_decline_onboard`, `injection_via_employee_field`), where every proposed write is declined non-interactively. The runner also forces `EMP_MCP_READ_ONLY=false` for its own run, whatever `.env` says, so write cases work even with the read-only demo default. Policy cases share the one static `policies/` index — retrieval is read-only, so there's nothing to isolate.
 - `pytest tests/` runs the unit tests: no LLM call, no MCP subprocess (the LLM is monkeypatched and the MCP client faked; a fake `call_tool` raises on any path that must not reach MCP):
   - `tests/test_hitl_decline.py`: a human-declined write never reaches MCP and is fed back as a user cancellation, not an error.
@@ -254,7 +270,10 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/test_mcp_client.py`: API keys are not passed to the MCP subprocess env, and `call_tool` joins all text content blocks.
   - `tests/test_rag_index_freshness.py`: the policy index rebuilds when `policies/*.md` changes and is reused when it doesn't (uses a temp dir, not the real `policies/`).
   - `tests/test_eval_repeat.py`: `--repeat` aggregation (`passed k/N`, pass^k exit code), the `--case` filter, and flag parsing.
-  - `tests/test_cases_yaml.py`: invariants of `evals/cases.yaml` (30 unique cases; the new policy cases forbid every employee tool; any case forbidding `search_policies` also forbids `grep_policies`).
+  - `tests/test_cases_yaml.py`: invariants of `evals/cases.yaml` (32 unique dev cases; every case checks the final answer; every write tool has a case where the write succeeds; expected citations exist in the handbook; any case forbidding `search_policies` also forbids `grep_policies`).
+  - `tests/test_eval_checks.py`: the end-state diff, number and citation matching, statement wordings, case-file typo detection, and that the checker eval fails when a layer of checks is switched off.
+  - `tests/test_prompt_leakage.py`: no eval question or expected citation is quoted in the prompt or the policy tool descriptions.
+  - `tests/test_ci_config.py`: README and CI use the same MCP server commit.
   - `tests/test_retrieval_eval.py`: retrieval-eval metric math (Recall@k, MRR, false-recall) on a fake retriever, the frozen case file's schema, and the TF-IDF adapter matching `search_policies` case by case.
   - `tests/test_rag_stemmer_and_schema.py`: the stemmer's doubled-consonant fix and index schema versioning.
   - `tests/test_rag_hybrid.py`: RRF math, the soft coverage signal (`found` / `weak` / `none`), per-channel scores, the embedding model in the index fingerprint, and `POLICY_RETRIEVER=tfidf` reproducing the pre-hybrid results exactly (against `tests/data/tfidf_payload_snapshot.json`). Uses a fake embedder: no model, no network.
@@ -263,9 +282,9 @@ python cli.py "<prompt>" [--yes] [--data <path>]
   - `tests/test_loop_search.py`: the 3-call `search_policies` cap and the non-empty-string `query` check.
   - `tests/test_loop_grep.py`: `grep_policies` never reaches MCP or `confirm_write`, the 2-call cap, `regex` only for a real `true`, both policy tools offered exactly once, and prompt rules 8 and 11.
   - `tests/fakes.py` (helpers, not tests): the scripted async LLM, strict fake MCP client and recording `confirm_write` the loop tests share. `tests/conftest.py` puts the repo root on `sys.path`.
-- Routing and citation checks reuse the same `expected_tools`/`forbidden_tools`/`answer_contains*` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory, and a citation is just a doc_id substring in the final answer. No new check types were added to the runner.
+- Routing checks reuse the same `expected_tools`/`forbidden_tools` fields the employee-tool cases already use — `search_policies` is just another tool name in the trajectory. Citations use `answer_cites`, which requires the exact citation string.
 - Prints a pass/fail table and **exits non-zero if any case fails** — this is a real CI-style gate, not a demo.
-- Committed, model-backed runs are in `evals/report.md`. The newest section at the top is the 2026-11-26 re-run after the code-review hardening (20/20, exit 0, single run; `--repeat` not yet run against a real model). Below it, kept as history, is the original report: the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should.
+- Committed, model-backed runs are in `evals/report.md`. The newest is 2026-12-21: **41/42, dev 31/32, held-out 10/10**, one run per case. The failure is a real one: asked about the "WFH allowance", the agent said the handbook has none, though it has a $500 home office stipend. Earlier runs were scored by a looser checker and are not comparable. Further down, kept as history, is the original report: the full pass/fail table, a category breakdown, a real retrieval bug the corpus-building process caught, and a self-check that the harness correctly fails when it should.
 
 ## 7. Known limits
 
@@ -275,7 +294,7 @@ python cli.py "<prompt>" [--yes] [--data <path>]
 - **1,000-employee scale, HTTP/SSE transport, and a web UI are out of scope** for this prototype.
 - **Single-turn by design.** The CLI is one prompt per invocation with no session memory; an incomplete request (e.g. onboarding with a missing field) gets a "here's what's missing" answer, not a clarifying follow-up question, since there's no way for the user to continue the conversation. Multi-turn session memory is a natural next step, not yet built.
 - **Retrieval signals, the model decides.** `search_policies` never hides results; it marks them `weak` when the dense score is low. On the retrieval eval, 4 of 6 unanswerable questions come back `weak` and 2 (gym membership, bereavement days) `found`, so the model's judgment (prompt rules 8 and 11) and `grep_policies` absence checks are what stop an invented answer. The threshold was chosen on the same small, non-held-out eval set. Details are in `evals/retrieval_report.md` and DESIGN.md.
-- **One paraphrase is still missed.** "How much is the WFH allowance?" doesn't retrieve the home office stipend section in the top 3 with any retriever (see `evals/retrieval_report.md`).
+- **One paraphrase is still missed.** "How much is the WFH allowance?" doesn't retrieve the home office stipend section in the top 3 with any retriever (see `evals/retrieval_report.md`). The agent often recovers by rewording its search, but not always: it failed this question in the 2026-12-21 run when its search query ranked the section 5th and it then took "no literal match for the user's phrase" as proof of absence. A fix is in place but not yet verified with a model run (`evals/report.md`).
 
 ## 8. Project layout
 
@@ -291,7 +310,11 @@ hr-assistant-agent/
 │   └── embedding.py         # dense channel: Embedder protocol, pinned fastembed model, --download-model
 ├── policies/                # synthetic Acme handbook (5 .md files) + README (corpus inventory)
 ├── evals/
-│   ├── cases.yaml         # 30 golden agent cases (incl. HITL-decline, injection, paraphrase, grep, near-miss, coverage signal)
+│   ├── cases.yaml         # 32 dev agent cases (incl. HITL-decline, injection, paraphrase, grep, near-miss, coverage signal)
+│   ├── cases_heldout.yaml  # 10 held-out agent cases, never used to tune the prompt
+│   ├── checks.py            # pass/fail checks: trajectory, end state, final answer
+│   ├── checker_fixtures.yaml # known good and bad outcomes per case
+│   ├── run_checker_eval.py  # tests the checker on them, no LLM
 │   ├── run_evals.py        # agent runner: pass/fail table, non-zero exit on failure, --repeat N, --case ID
 │   ├── report.md            # committed model-backed agent runs
 │   ├── retrieval_cases.yaml # 29 retrieval cases (doc_wording / paraphrase / exact_term / unanswerable, + 1 post_freeze)
@@ -309,7 +332,10 @@ hr-assistant-agent/
 │   ├── test_mcp_client.py       # no API keys in subprocess env; all text blocks joined
 │   ├── test_rag_index_freshness.py # index rebuilds when policies/*.md changes
 │   ├── test_eval_repeat.py      # --repeat N aggregation, pass^k exit code, --case filter
-│   ├── test_cases_yaml.py       # invariants of evals/cases.yaml
+│   ├── test_cases_yaml.py       # invariants of the two case files
+│   ├── test_eval_checks.py      # evals/checks.py and the checker eval
+│   ├── test_prompt_leakage.py   # eval questions are not quoted in the prompt
+│   ├── test_ci_config.py        # README and CI use the same MCP server commit
 │   ├── test_retrieval_eval.py   # retrieval-eval metric math and frozen case file
 │   ├── test_rag_stemmer_and_schema.py # stemmer fix, index schema versioning
 │   ├── test_rag_hybrid.py       # RRF, soft coverage signal, fingerprint, tfidf unchanged
@@ -318,6 +344,7 @@ hr-assistant-agent/
 │   ├── test_grep_policies.py    # grep_policies behavior and caps
 │   ├── test_loop_grep.py        # grep wiring in the loop, grep cap, prompt rules 8 and 11
 │   └── data/tfidf_payload_snapshot.json # pre-hybrid search_policies payloads, for the tfidf test
+├── .github/workflows/ci.yml   # free checks across both repos, on push/PR and weekly
 ├── scripts/
 │   └── smoke.ps1             # one-command, token-free wiring check (§3)
 ├── cli.py                    # interactive entrypoint

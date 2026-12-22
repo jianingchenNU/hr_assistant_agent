@@ -1,0 +1,64 @@
+# Free checks on every push and PR: no LLM call, no API key.
+# The agent and the Employee MCP server live in two repos, so this also installs
+# the server from scratch at the commit README.md tells people to use, runs its
+# own stdio tests, and connects the agent to it. The weekly run catches a new
+# dependency release breaking a fresh install when neither repo has changed.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MCP_SERVER_REF: 6983d4297c4128419c63efaedf4ec5a32dc4293c # keep in sync with README.md section 2a (tests/test_ci_config.py)
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/checkout@v6
+        with:
+          repository: jianingchenNU/Employee-Management-MCP-Server
+          ref: ${{ env.MCP_SERVER_REF }}
+          path: _server
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install the MCP server in its own venv
+        run: |
+          python -m venv _server/.venv
+          _server/.venv/bin/pip install -e "./_server[dev]"
+
+      - name: MCP server stdio tests
+        working-directory: _server
+        run: .venv/bin/python -m pytest tests -q
+
+      - name: Install the agent
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -e ".[dev,dense]"
+
+      - name: Agent unit tests
+        run: .venv/bin/python -m pytest tests -q
+
+      - name: Checker eval
+        run: .venv/bin/python evals/run_checker_eval.py
+
+      - name: Agent connects to the MCP server
+        env:
+          MCP_PYTHON: ${{ github.workspace }}/_server/.venv/bin/python
+          MCP_SERVER_CWD: ${{ github.workspace }}/_server
+          POLICY_RETRIEVER: tfidf # hybrid needs the 66 MB model download
+        run: .venv/bin/python evals/run_evals.py --dry-run --split all

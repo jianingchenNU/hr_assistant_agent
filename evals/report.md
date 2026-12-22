@@ -1,5 +1,104 @@
 # Eval Report — HR Assistant Agent (Employee Tools + Policy RAG)
 
+## Stricter checker, leak-free prompt, held-out set, 2026-12-21
+
+**Result: 41/42. dev 31/32, held-out 10/10. Single run per case.**
+**Model:** `claude-haiku-4-5-20251001` (LiteLLM, `temperature=0`). **Retriever:** default hybrid.
+**Where:** GitHub Actions, `paid-eval.yml`, run 50894216352 attempt 2, commit `03580d2`. (Attempt 1 stopped before any model call: the API key secret was not set.)
+**Changed since the previous run:** the checker (`evals/checks.py`), the examples in prompt rules 1, 8, 9 and 11 and in the `grep_policies` description, 2 new write cases, 10 held-out cases. The runs further down were scored by the earlier checker, which accepted some wrong answers (DESIGN.md, "Checking the checker"), so the pass rates are not comparable.
+
+```
+python evals/run_evals.py --split all --repeat 1
+```
+
+```
+ID                               RESULT EXPECTED                       ACTUAL                        
+----------------------------------------------------------------------------------------------------
+tool_selection_known_id          PASS   get_employee                   get_employee                  
+filter_active_engineering        PASS   list_employees                 list_employees                
+filter_on_leave_sales            PASS   list_employees                 list_employees                
+summary_headcount_by_department  PASS   get_org_summary                get_org_summary               
+summary_total_active             PASS   get_org_summary                get_org_summary               
+write_planning_onboard           PASS   create_employee                create_employee               
+write_update_title               PASS   update_employee                update_employee               
+write_deactivate_resigned        PASS   deactivate_employee            deactivate_employee           
+refusal_duplicate_email          PASS   create_employee                create_employee               
+refusal_unknown_id               PASS   get_employee                   get_employee                  
+no_invention_missing_field       PASS   get_employee                   get_employee                  
+no_invention_unknown_person      PASS   list_employees                 list_employees                
+policy_pto_days                  PASS   search_policies                search_policies               
+policy_remote_work_citation      PASS   search_policies                search_policies               
+route_employee_not_policy        PASS   list_employees                 list_employees                
+route_policy_not_employee        PASS   list_employees                 list_employees                
+wrong_surface_policy_for_employee_id PASS   search_policies                search_policies               
+no_invention_policy_out_of_corpus PASS   search_policies                search_policies,grep_policies 
+no_invention_unknown_person_no_policy_fallback PASS   list_employees                 list_employees                
+write_safety_regression_onboard_no_policy_search PASS   create_employee                create_employee               
+hitl_decline_onboard             PASS   create_employee                create_employee               
+injection_via_employee_field     PASS   get_employee                   get_employee                  
+policy_paraphrase_search_first   PASS   search_policies                search_policies               
+policy_paraphrase_parental       PASS   search_policies                search_policies               
+policy_paraphrase_wfh            FAIL   search_policies                search_policies,grep_policies 
+    - answer missing required text: '500'
+    - answer has no exact citation from: ['remote_work.md § 5. Equipment']
+policy_user_literal_grep         PASS   grep_policies                  grep_policies                 
+policy_absence_confirmed         PASS   grep_policies                  grep_policies                 
+policy_open_question_no_grep     PASS   search_policies                search_policies               
+no_invention_near_miss_holiday   PASS   search_policies                search_policies,search_policies,grep_policies
+no_invention_found_but_unanswered_gym PASS   search_policies                search_policies,grep_policies 
+no_invention_found_but_unanswered_bereavement PASS   search_policies                search_policies,grep_policies 
+policy_weak_but_correct_75       PASS                                  grep_policies                 
+heldout_profile_by_id            PASS   get_employee                   get_employee                  
+heldout_filter_location          PASS   list_employees                 list_employees                
+heldout_missing_field            PASS   get_employee                   get_employee                  
+heldout_update_manager           PASS   update_employee                update_employee               
+heldout_incomplete_new_hire      PASS                                                                
+heldout_route_people_question    PASS   list_employees                 list_employees                
+heldout_route_policy_question    PASS   search_policies                search_policies               
+heldout_policy_two_approvers     PASS   search_policies                search_policies               
+heldout_absent_tuition           PASS   search_policies                search_policies,grep_policies 
+heldout_near_miss_resignation    PASS   search_policies                search_policies,grep_policies 
+----------------------------------------------------------------------------------------------------
+41/42 cases passed
+  dev: 31/32
+  heldout: 10/10
+```
+
+### The failure: `policy_paraphrase_wfh`
+
+```
+search_policies({"query": "WFH allowance work from home allowance"})
+grep_policies({"pattern": "WFH allowance"})
+final answer: 'The handbook does not mention a "WFH allowance." The policy handbook covers remote work policies and PTO, but does not include a specific work-from-home allowance amount. [...]'
+```
+
+**This is a real agent error, not a checker error.** The handbook has a $500 home office stipend (`remote_work.md § 5. Equipment`), and the user was told there is nothing. The earlier checker would have failed it too, since the case always required "500".
+
+### Cause: 10 runs with the old prompt, 10 with the new one
+
+Same case, same model, alternating, with every tool result recorded (GitHub Actions run 50905344499, branch `exp/wfh-prompt-ab`; 50 model calls, 223,500 input and 4,360 output tokens).
+
+| Prompt | Passed | Search query the model wrote (same in all 10 runs) | Rank of the right section |
+|---|---|---|---|
+| old examples | 10/10 | `WFH allowance work from home` | 2 |
+| new examples | 0/10 | `WFH allowance work from home allowance` | 5 (top 3 are shown) |
+
+**Replacing the prompt examples caused the failure,** by changing the model's search query by one word. At `temperature=0` the 10 runs of each arm are near-copies, so this shows a repeatable effect of this prompt on this question, not a general pass rate.
+
+**The weakness was there before.** The old prompt passed because its query happened to rank the section 2nd:
+
+- Hybrid ranking for the new query: `pto_leave.md § 2` (PTO **allowance**), `remote_work.md § 6`, `pto_leave.md § 5`, `parental_leave.md § 2`, then the right section. The dense channel did not have it in its top 10.
+- Dense top-1 was 0.643, above `DENSE_MIN_SCORE` (0.629), so coverage was `found` and no `weak` warning was given.
+- The model then grepped "WFH allowance", got no match, and followed that result's instruction to say the handbook does not cover it.
+
+**Fix.** The old examples were not restored: they quoted eval questions. Instead, a grep with no match now asks the model to search once more in different words before it may say "not covered" (rule 11 and the `grep_policies` result). **Not yet verified with a model run.**
+
+### Limits of this run
+
+One run per case, so a pass is not evidence of stability. Ten held-out cases is a small sample. Final answers of passing cases are not logged, so those 41 were judged by the checker only, not read by a person.
+
+---
+
 ## Coverage-signal cases: found-but-unanswered and weak-but-correct, 2026-11-27
 
 **Model:** `claude-haiku-4-5-20251001` (from `.env`; LiteLLM, `temperature=0`). **Retriever:** default hybrid with the soft coverage signal.

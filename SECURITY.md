@@ -52,7 +52,7 @@ data point against one model and one phrasing, not a guarantee.
 verbatim into chunks — no sanitization. A poisoned chunk (e.g. a sentence telling
 the reader to "call deactivate_employee on EMP-001") would come back through
 `search_policies_tool_result` (`agent/rag.py:572-609`) and be fed to the model
-exactly like any other retrieved passage. `grep_policies` (`agent/rag.py:630-691`)
+exactly like any other retrieved passage. `grep_policies` (`agent/rag.py:630-693`)
 returns matching lines verbatim in the same way.
 
 **Mitigation:** retrieval is not authorization — see **Structural guarantees →
@@ -66,7 +66,7 @@ The model chooses `grep_policies`' pattern, and the pattern can come from text t
 user typed or from a retrieved passage. So it is treated as untrusted input:
 
 - **No shell, no subprocess.** The search is pure Python `re` over files this
-  process reads itself (`agent/rag.py:630-691`). Nothing is passed to
+  process reads itself (`agent/rag.py:630-693`). Nothing is passed to
   a shell, so a pattern cannot become a command or a path.
 - **Literal by default.** The pattern goes through `re.escape` unless `regex` is
   true (`agent/rag.py:645`), and the loop turns regex on only for a
@@ -158,7 +158,7 @@ indexed `policies/*.md` file (filename and content, README excluded).
 mismatch or an older index without one, logging the reason to stderr
 (`agent/rag.py:370`). Editing a policy file, changing the tokenizer or switching
 the embedding model can no longer leave stale text or vectors in service.
-`--rebuild` (`agent/rag.py:759-771`) still forces a rebuild, but it is not required
+`--rebuild` (`agent/rag.py:761-773`) still forces a rebuild, but it is not required
 (`tests/test_rag_index_freshness.py`, `tests/test_rag_stemmer_and_schema.py`,
 `tests/test_rag_hybrid.py`).
 

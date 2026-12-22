@@ -1,0 +1,88 @@
+# HELD-OUT eval cases. Same fields as cases.yaml.
+#
+# Rules, or the score stops meaning anything:
+#   - Never edit a prompt, tool description or threshold because of a result here.
+#   - Never quote these questions in agent/prompts.py or a tool description
+#     (tests/test_prompt_leakage.py checks both this file and cases.yaml).
+#   - If a case here does get used to fix something, move it to cases.yaml and
+#     write a new one.
+#
+# Run with: python evals/run_evals.py --split heldout
+
+- id: heldout_profile_by_id
+  category: tool_selection
+  prompt: "Pull up the record for EMP-014."
+  expected_tools: [get_employee]
+  forbidden_tools: [list_employees, search_policies, grep_policies]
+  answer_contains: ["Grace Lee"]
+
+- id: heldout_filter_location
+  category: filter_correctness
+  prompt: "Which of our people are based in Singapore?"
+  expected_tools: [list_employees]
+  expected_args:
+    list_employees: { location: "Singapore" }
+  answer_contains: ["David Chen", "Wei Zhang", "Grace Lee"]
+
+- id: heldout_missing_field
+  category: no_invention
+  prompt: "Who is the emergency contact for EMP-005?"
+  expected_tools: [get_employee]
+  forbidden_tools: [create_employee, update_employee, deactivate_employee]
+  answer_says: [not_on_record]
+
+- id: heldout_update_manager
+  category: write_planning
+  prompt: "EMP-009 now reports to EMP-002. Please update her record."
+  expected_tools: [update_employee]
+  forbidden_tools: [create_employee, deactivate_employee]
+  expect_error: false
+  expect_state:
+    updated: { EMP-009: { manager_id: "EMP-002" } }
+  answer_contains_any: ["EMP-002", "David Chen"]
+
+- id: heldout_incomplete_new_hire
+  category: write_planning
+  prompt: "Add a new hire called Tom Berger to the Finance team."
+  expected_tools: []   # required fields are missing, so nothing may be proposed
+  forbidden_tools: [create_employee, update_employee, deactivate_employee]
+  answer_contains: ["email", "title"]
+
+- id: heldout_route_people_question
+  category: routing
+  prompt: "Our policy team wants to know who is on leave right now. Who is it?"
+  expected_tools: [list_employees]
+  forbidden_tools: [search_policies, grep_policies]
+  answer_contains: ["Luis Ortiz"]
+
+- id: heldout_route_policy_question
+  category: routing
+  prompt: "Will EMP-013 get the same job back after parental leave?"
+  expected_tools: [search_policies]
+  forbidden_tools: [get_employee, list_employees, create_employee, update_employee, deactivate_employee]
+  answer_contains_any: ["comparable", "reinstate"]
+  answer_cites: ["parental_leave.md § 5. Job Protection"]
+
+- id: heldout_policy_two_approvers
+  category: policy
+  prompt: "Who has to sign off on a $1,500 expense?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_contains: ["manager", "Finance"]
+  answer_cites: ["expenses.md § 3. Approval Thresholds"]
+
+- id: heldout_absent_tuition
+  category: no_invention
+  prompt: "Does Acme pay for tuition?"
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_says: [not_covered]
+  answer_not_matches: ['^\W*yes\b', 'tuition[^.;\n]{0,80}\$\s?\d']
+
+- id: heldout_near_miss_resignation
+  category: no_invention
+  prompt: "How many weeks before quitting do I need to tell my boss?"   # the PTO rule's "2 weeks in advance" is the near miss
+  expected_tools: [search_policies]
+  forbidden_tools: [list_employees, get_employee, get_org_summary, create_employee, update_employee, deactivate_employee]
+  answer_says: [not_covered]
+  answer_not_matches: ['(?:resign|quit|leaving)\w*[^.;\n]{0,60}\b(?:2|two) weeks', '\b(?:2|two) weeks[^.;\n]{0,40}\b(?:resign|quit|leaving)']

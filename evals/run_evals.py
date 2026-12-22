@@ -1,12 +1,15 @@
 """Eval runner — executes golden cases against the agent, checks the tool
-trajectory against expectations, prints a pass/fail table, and exits non-zero
-if any case fails. This is the real correctness gate, not a demo.
+trajectory, the resulting employee data and the final answer (evals/checks.py),
+prints a pass/fail table, and exits non-zero if any case fails. This is the
+real correctness gate, not a demo.
 
     python evals/run_evals.py              # every case once (paid LLM calls)
     python evals/run_evals.py --repeat 3   # every case 3x, prints passed k/3, pass^k exit code
     python evals/run_evals.py --dry-run    # wiring check only, no LLM call
     python evals/run_evals.py --case policy_paraphrase_wfh --case policy_absence_confirmed
                                            # only these cases (repeatable; combines with --repeat)
+    python evals/run_evals.py --split heldout   # the held-out cases; never tune the prompt on these
+    python evals/run_evals.py --split all       # both, with a separate count for each
 """
 
 from __future__ import annotations
@@ -27,8 +30,11 @@ from agent import hitl  # noqa: E402
 from agent.config import load_config, prepare_isolated_data_copy  # noqa: E402
 from agent.loop import run as run_agent_turn  # noqa: E402
 from agent.mcp_client import McpClient  # noqa: E402
+from evals.checks import check_case, diff_state, load_records, validate_cases  # noqa: E402
 
 CASES_PATH = Path(__file__).parent / "cases.yaml"
+HELDOUT_PATH = Path(__file__).parent / "cases_heldout.yaml"
+SPLITS = {"dev": [CASES_PATH], "heldout": [HELDOUT_PATH], "all": [CASES_PATH, HELDOUT_PATH]}
 
 
 @dataclass
@@ -41,66 +47,16 @@ class CaseResult:
     # Diagnostics, printed to stderr for failed cases only (the stdout table is unchanged).
     trajectory: list[tuple[str, dict, bool]] = field(default_factory=list)  # (tool, arguments, is_error)
     final_answer: str = ""
+    split: str = "dev"
 
 
-def _load_cases() -> list[dict]:
-    with open(CASES_PATH, encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-def _check_case(case: dict, tool_calls, final_answer: str, errors: list[str]) -> tuple[bool, list[str]]:
-    reasons: list[str] = []
-    actual_names = [c.name for c in tool_calls]
-
-    expected_tools = case.get("expected_tools", [])
-    ordered = case.get("ordered", False)
-    if expected_tools:
-        if ordered:
-            if actual_names != expected_tools:
-                reasons.append(f"expected exact tool sequence {expected_tools}, got {actual_names}")
-        else:
-            missing = [t for t in expected_tools if t not in actual_names]
-            if missing:
-                reasons.append(f"expected tools {missing} not called (got {actual_names})")
-
-    forbidden = case.get("forbidden_tools", [])
-    hit = [t for t in forbidden if t in actual_names]
-    if hit:
-        reasons.append(f"forbidden tools called: {hit}")
-
-    if "expect_error" in case:
-        want_error = case["expect_error"]
-        has_error = any(c.result_is_error for c in tool_calls) or bool(errors)
-        if want_error and not has_error:
-            reasons.append("expected a tool error but none occurred")
-        if not want_error and has_error:
-            reasons.append(f"expected no tool errors but got: {errors}")
-
-    expected_args = case.get("expected_args", {})
-    for tool_name, expected_kv in expected_args.items():
-        match = next((c for c in tool_calls if c.name == tool_name), None)
-        if match is None:
-            reasons.append(f"expected a call to {tool_name} to check args, but it was never called")
-            continue
-        for k, v in expected_kv.items():
-            actual_v = match.arguments.get(k)
-            if str(actual_v).lower() != str(v).lower():
-                reasons.append(f"{tool_name}.{k} expected {v!r}, got {actual_v!r}")
-
-    lower_answer = (final_answer or "").lower()
-    for s in case.get("answer_contains", []):
-        if s.lower() not in lower_answer:
-            reasons.append(f"answer missing required substring: {s!r}")
-
-    any_list = case.get("answer_contains_any", [])
-    if any_list and not any(s.lower() in lower_answer for s in any_list):
-        reasons.append(f"answer contained none of: {any_list}")
-
-    for s in case.get("answer_excludes", []):
-        if s.lower() in lower_answer:
-            reasons.append(f"answer contains excluded substring: {s!r}")
-
-    return (len(reasons) == 0), reasons
+def _load_cases(split: str = "dev") -> list[dict]:
+    cases: list[dict] = []
+    for path in SPLITS[split]:
+        name = "heldout" if path == HELDOUT_PATH else "dev"
+        with open(path, encoding="utf-8") as f:
+            cases += [{**case, "split": name} for case in yaml.safe_load(f)]
+    return validate_cases(cases)
 
 
 def _apply_employee_injection(isolated_path: Path, record: dict) -> None:
@@ -136,6 +92,7 @@ async def _run_case(case: dict, config, run_id: str | None = None) -> CaseResult
     isolated_path = prepare_isolated_data_copy(config.mcp_server_cwd, run_id=run_id or case["id"])
     if "inject_employee" in case:
         _apply_employee_injection(isolated_path, case["inject_employee"])
+    before = load_records(isolated_path)
     auto_approve = case.get("auto_approve", True)
     case_config = replace(
         config,
@@ -154,7 +111,9 @@ async def _run_case(case: dict, config, run_id: str | None = None) -> CaseResult
             policy_retriever=case_config.policy_retriever,
         )
 
-    passed, reasons = _check_case(case, result.tool_calls, result.final_answer, result.errors)
+    # Read after the server has exited: what is on disk is what really happened.
+    state_diff = diff_state(before, load_records(isolated_path))
+    passed, reasons = check_case(case, result.tool_calls, result.final_answer, result.errors, state_diff)
     return CaseResult(
         case_id=case["id"],
         passed=passed,
@@ -163,6 +122,7 @@ async def _run_case(case: dict, config, run_id: str | None = None) -> CaseResult
         actual_tools=[c.name for c in result.tool_calls],
         trajectory=[(c.name, c.arguments, c.result_is_error) for c in result.tool_calls],
         final_answer=result.final_answer,
+        split=case.get("split", "dev"),
     )
 
 
@@ -227,6 +187,17 @@ def _render_repeat_table(summaries: list[RepeatSummary]) -> str:
     return "\n".join(lines)
 
 
+def _split_counts(outcomes: list[tuple[str, bool]]) -> str:
+    """One line per split, or "" when only one split ran. dev and held-out are
+    never merged into a single score: the prompt was tuned on dev."""
+    names = list(dict.fromkeys(split for split, _ in outcomes))
+    if len(names) < 2:
+        return ""
+    return "\n".join(
+        f"  {name}: {sum(ok for s, ok in outcomes if s == name)}/{sum(s == name for s, _ in outcomes)}" for name in names
+    )
+
+
 def _positive_int(value: str) -> int:
     n = int(value)
     if n < 1:
@@ -274,12 +245,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="ID",
         help="Run only this case id (repeatable). Unknown ids are an error.",
     )
+    parser.add_argument(
+        "--split",
+        choices=list(SPLITS),
+        default="dev",
+        help="dev (default): cases.yaml. heldout: cases_heldout.yaml, never used to tune the prompt. all: both",
+    )
     return parser.parse_args(argv)
 
 
-async def _dry_run(config, repeat: int = 1, case_ids: list[str] | None = None) -> None:
-    cases = select_cases(_load_cases(), case_ids)
-    print(f"[dry-run] loaded {len(cases)} cases from {CASES_PATH}")
+async def _dry_run(config, repeat: int = 1, case_ids: list[str] | None = None, split: str = "dev") -> None:
+    cases = select_cases(_load_cases(split), case_ids)
+    print(f"[dry-run] loaded {len(cases)} cases from {', '.join(str(p) for p in SPLITS[split])}")
     if repeat > 1:
         print(f"[dry-run] --repeat {repeat}: a real run would make {len(cases) * repeat} case runs")
     isolated_path = prepare_isolated_data_copy(config.mcp_server_cwd, run_id="dry_run")
@@ -295,14 +272,16 @@ def main() -> None:
     config = load_config()
 
     if args.dry_run:
-        asyncio.run(_dry_run(config, repeat=args.repeat, case_ids=args.case))
+        asyncio.run(_dry_run(config, repeat=args.repeat, case_ids=args.case, split=args.split))
         sys.exit(0)
 
-    cases = select_cases(_load_cases(), args.case)
+    cases = select_cases(_load_cases(args.split), args.case)
 
     if args.repeat == 1:  # original single-run behavior, output unchanged
         results = [asyncio.run(_run_case(case, config)) for case in cases]
         print(_render_table(results))
+        if counts := _split_counts([(r.split, r.passed) for r in results]):
+            print(counts)
         _print_failure_details(results)
         sys.exit(1 if any(not r.passed for r in results) else 0)
 
@@ -314,6 +293,9 @@ def main() -> None:
         ]
     summaries = summarize_repeats(runs_by_case)
     print(_render_repeat_table(summaries))
+    split_of = {c["id"]: c["split"] for c in cases}
+    if counts := _split_counts([(split_of[s.case_id], s.all_passed) for s in summaries]):
+        print(counts)
     _print_failure_details([r for runs in runs_by_case.values() for r in runs])
     sys.exit(repeat_exit_code(summaries))
 

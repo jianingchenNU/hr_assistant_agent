@@ -673,7 +673,9 @@ def grep_policies(pattern: str, regex: bool = False, policies_dir: Path = POLICI
             "hits": [],
             "truncated": False,
             "instruction": (
-                "No line in the handbook matches this text. If this was the key concept, say the "
+                "No line in the handbook contains this exact text. The handbook may still cover the topic in "
+                "other words: unless you already have, call search_policies again with different wording (spell "
+                "out an abbreviation, try a synonym). If that does not answer the question either, say the "
                 "handbook does not cover it; do not guess."
             ),
         }
@@ -700,7 +702,7 @@ GREP_POLICIES_TOOL_SPEC = {
             "string that will appear verbatim in the handbook: a term or value copied from a "
             "search_policies passage, or an amount, name or quoted term the user gave. Also use it "
             "to confirm the handbook does not mention a key concept before saying it is not "
-            "covered; search for the concept (e.g. 'holiday'), not for a number. Do NOT use it "
+            "covered; search for the concept (e.g. 'sabbatical'), not for a number. Do NOT use it "
             "with a paraphrase of the user's question; use search_policies for that. "
             "Case-insensitive and literal unless regex is true."
         ),
