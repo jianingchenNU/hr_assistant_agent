@@ -7,6 +7,7 @@ Report-only: always exits 0.
     python evals/run_retrieval_eval.py --retriever tfidf
     python evals/run_retrieval_eval.py --retriever dense
     python evals/run_retrieval_eval.py --retriever hybrid -k 5
+    python evals/run_retrieval_eval.py --retriever all      # one table: every retriever, every kind
 
 What is measured is what search_policies would actually hand the model:
 a result the tool would drop (e.g. below MIN_SCORE) does not count as a
@@ -46,8 +47,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import rag  # noqa: E402
 
 CASES_PATH = Path(__file__).parent / "retrieval_cases.yaml"
-KINDS = ("doc_wording", "paraphrase", "exact_term", "post_freeze", "unanswerable")
-ANSWERABLE_KINDS = ("doc_wording", "paraphrase", "exact_term", "post_freeze")
+ANSWERABLE_KINDS = ("doc_wording", "paraphrase", "exact_term", "post_freeze", "short_literal")
+KINDS = ANSWERABLE_KINDS + ("unanswerable",)
 RANK_DEPTH = 10  # MRR looks this deep; a first hit below it scores 0
 
 
@@ -231,16 +232,16 @@ def make_tfidf_retriever(index: rag.Index) -> Retriever:
 
 
 def make_search_retriever(index: rag.Index) -> Retriever:
-    """Dense / hybrid: calls rag.search() itself, the function search_policies
+    """Every retriever except tfidf: calls rag.search() itself, the function search_policies
     uses, so the eval scores exactly what the tool would return."""
 
     def _retrieve(query: str) -> RetrievalOutput:
         res = rag.search(query, index, k=RANK_DEPTH)
         best = res.ranking[0] if res.ranking else None
-        if index.retriever == "dense":
+        if index.retriever in ("dense", "semantic_first"):
             raw = res.channel_top1["dense"]
             top1_citation, top1_score = (raw[0], raw[1]) if raw else (None, 0.0)
-        else:  # hybrid: the fused top-1, scored by RRF
+        else:  # the top-1 as ranked: RRF score for hybrid, the used channel's score for keyword_first
             top1_citation, top1_score = (best.citation(), best.score) if best else (None, 0.0)
         return RetrievalOutput(
             ranked=[(r.citation(), r.score) for r in res.ranking],
@@ -267,6 +268,8 @@ RETRIEVERS: dict[str, Callable[[], Retriever]] = {
     "tfidf": lambda: make_tfidf_retriever(rag.build_index(rag.load_corpus())),
     "dense": lambda: make_search_retriever(_dense_index("dense")),
     "hybrid": lambda: make_search_retriever(_dense_index("hybrid")),
+    "keyword_first": lambda: make_search_retriever(_dense_index("keyword_first")),
+    "semantic_first": lambda: make_search_retriever(_dense_index("semantic_first")),
 }
 
 
@@ -279,8 +282,10 @@ def _fmt(x: float | None) -> str:
 
 def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int) -> str:
     settings = f"MIN_SCORE={rag.MIN_SCORE}"
-    if retriever in ("dense", "hybrid"):
+    if retriever != "tfidf":
         settings += f"  DENSE_MIN_SCORE={rag.DENSE_MIN_SCORE}"
+    if retriever == "keyword_first":
+        settings += f"  KEYWORD_MIN_SCORE={rag.KEYWORD_MIN_SCORE}"
     if retriever == "hybrid":
         settings += f"  coverage=soft (weak below DENSE_MIN_SCORE)  RRF_K={rag.RRF_K}  CHANNEL_DEPTH={rag.CHANNEL_DEPTH}"
     lines = [
@@ -327,15 +332,45 @@ def render(outcomes: list[CaseOutcome], summary: dict, *, retriever: str, k: int
     return "\n".join(lines)
 
 
+def render_comparison(runs: dict[str, tuple[list[CaseOutcome], dict]], k: int) -> str:
+    """Recall@k / MRR for every retriever and kind. Then, for the two retrievers
+    that use one channel with the other as backup, whether each switch helped."""
+    first = next(iter(runs.values()))[1]
+    kinds = [kind for kind in ANSWERABLE_KINDS if first["by_kind"][kind]["n"]]
+    header = "".join(f"{kind + ' (' + str(first['by_kind'][kind]['n']) + ')':>20}" for kind in kinds)
+    lines = [f"Recall@{k} / MRR", f"{'':<15}{header}{'all (' + str(first['overall']['n_answerable']) + ')':>16}"]
+    for name, (_, s) in runs.items():
+        cells = "".join(f"{_fmt(s['by_kind'][kind]['recall']) + ' / ' + _fmt(s['by_kind'][kind]['mrr']):>20}" for kind in kinds)
+        lines.append(f"{name:<15}{cells}{_fmt(s['overall']['recall']) + ' / ' + _fmt(s['overall']['mrr']):>16}")
+
+    ranks = {name: {o.id: o.hit_rank or RANK_DEPTH + 1 for o in outcomes} for name, (outcomes, _) in runs.items()}
+    for name, main_channel, backup in (("keyword_first", "tfidf", "dense"), ("semantic_first", "dense", "tfidf")):
+        if name not in runs or main_channel not in runs:
+            continue
+        answerable = [o for o in runs[name][0] if o.kind in ANSWERABLE_KINDS]
+        # The backup channel is only looked at after a switch.
+        switched = [o.id for o in answerable if o.channel_top1 and o.channel_top1.get(backup) is not None]
+        change = [ranks[name][i] - ranks[main_channel][i] for i in switched]
+        lines.append(
+            f"{name}: switched to {backup} on {len(switched)} of {len(answerable)}: better {sum(c < 0 for c in change)}, "
+            f"same {sum(c == 0 for c in change)}, worse {sum(c > 0 for c in change)}"
+        )
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Retrieval eval for the policy retriever (no LLM, report-only)")
-    parser.add_argument("--retriever", choices=sorted(RETRIEVERS), default="tfidf")
+    parser.add_argument("--retriever", choices=[*sorted(RETRIEVERS), "all"], default="tfidf")
     parser.add_argument("-k", type=int, default=3, help="cutoff for Recall@k (default 3, what search_policies returns)")
     args = parser.parse_args(argv)
     if args.k < 1:
         parser.error("-k must be >= 1")
 
     cases = load_cases()
+    if args.retriever == "all":
+        runs = {name: evaluate(cases, RETRIEVERS[name](), args.k) for name in ("tfidf", "dense", "hybrid", "keyword_first", "semantic_first")}
+        print(render_comparison(runs, args.k))
+        return 0
     outcomes, summary = evaluate(cases, RETRIEVERS[args.retriever](), args.k)
     print(render(outcomes, summary, retriever=args.retriever, k=args.k))
     return 0  # report-only for now

@@ -175,10 +175,35 @@ def test_committed_cases_are_valid_and_cite_real_sections() -> None:
     cases = rre.load_cases()
     real = {c.filename + " § " + c.section for c in rag.load_corpus()}
     assert {c["kind"] for c in cases} == set(rre.KINDS)
-    # 24 frozen at Phase 0, 4 exact_term added after Phase 1, 1 post_freeze added after Phase 2.
-    assert len(cases) == 29
+    # 24 frozen at Phase 0, 4 exact_term added after Phase 1, 1 post_freeze added after Phase 2,
+    # 26 short_literal added before the semantic_first retriever was run.
+    assert len(cases) == 55
     counts = {kind: sum(1 for c in cases if c["kind"] == kind) for kind in rre.KINDS}
-    assert counts == {"doc_wording": 8, "paraphrase": 10, "exact_term": 4, "post_freeze": 1, "unanswerable": 6}
+    assert counts == {"doc_wording": 8, "paraphrase": 10, "exact_term": 4, "post_freeze": 1, "short_literal": 26, "unanswerable": 6}
     for case in cases:
         for citation in case.get("expected_citations", []):
             assert citation in real, f"{case['id']}: {citation!r} is not a section in policies/"
+
+
+def test_short_literals_cover_every_section_and_occur_in_only_one() -> None:
+    """The selection rule for these cases, so they cannot be picked to favor a retriever."""
+    chunks = {rag.format_citation(c.filename, c.section): c.text.lower() for c in rag.load_corpus()}
+    cases = [c for c in rre.load_cases() if c["kind"] == "short_literal"]
+    for case in cases:
+        assert 1 <= len(case["query"].split()) <= 3, case["id"]
+        assert [name for name, text in chunks.items() if case["query"].lower() in text] == case["expected_citations"], case["id"]
+    assert {c["expected_citations"][0] for c in cases} == {name for name in chunks if "(document)" not in name}
+
+
+def test_comparison_reports_whether_each_switch_helped() -> None:
+    def outcomes(ranks, used_dense) -> list[rre.CaseOutcome]:
+        return [
+            rre.CaseOutcome(f"c{i}", "paraphrase", r, False, "A § 1", 0.5, {"tfidf": 0.2, "dense": 0.7 if d else None})
+            for i, (r, d) in enumerate(zip(ranks, used_dense))
+        ]
+
+    never, some = [False] * 4, [True, True, True, False]
+    runs = {"tfidf": outcomes([None, 2, 1, 1], never), "keyword_first": outcomes([1, 2, 3, 1], some)}
+    text = rre.render_comparison({n: (o, rre.summarize(o, 3)) for n, o in runs.items()}, 3)
+    assert "keyword_first: switched to dense on 3 of 4: better 1, same 1, worse 1" in text
+    assert "semantic_first" not in text

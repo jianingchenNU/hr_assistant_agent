@@ -1,0 +1,26 @@
+# Compares every retriever on evals/retrieval_cases.yaml. No LLM call, no API key.
+# Downloads the pinned 66 MB embedding model.
+name: retrieval-eval
+
+on:
+  pull_request:
+    paths: [agent/rag.py, agent/embedding.py, "policies/**", "evals/*retrieval*", .github/workflows/retrieval-eval.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dense]"
+      - run: python -m agent.rag --download-model
+      - run: python evals/run_retrieval_eval.py --retriever all
+      - run: python evals/run_retrieval_eval.py --retriever keyword_first
+      - run: python evals/run_retrieval_eval.py --retriever semantic_first

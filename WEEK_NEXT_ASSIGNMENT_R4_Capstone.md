@@ -1,5 +1,7 @@
 # Case Study: Building a Grounded, Guarded HR Assistant Agent
 
+> **Note, December 2026.** This case study is kept as written in August 2026, when the project used TF-IDF only and had 20 eval cases. Retrieval has since been extended and measured, and the measurements changed the conclusion about embeddings below. See DESIGN.md and `evals/retrieval_report.md` for the current state.
+
 **Jianing Chen — AI Engineer Intern, Terra Softech**
 Four-week project: MCP server → HITL agent → policy RAG with routing
 

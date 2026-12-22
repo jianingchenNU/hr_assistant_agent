@@ -718,3 +718,36 @@ unanswerable False-recall=0.833  (n=6)   coverage found=5 weak=0 none=1
 Dense MRR on paraphrase is 0.911 here (0.900 in Phase 2) because dense no longer cuts
 results below the threshold: `pp_wfh_allowance`'s expected section is back in the ranking
 at rank 9, outside the top 3.
+
+---
+
+## Keyword, semantic, and three ways to combine them, 2026-12-21
+
+**Where:** GitHub Actions, `retrieval-eval.yml`, run 50913286315, commit `6176595`. No LLM.
+**New:** `keyword_first` (TF-IDF, switching to dense when its top-1 is below 0.30) and `semantic_first` (dense, switching to TF-IDF when its top-1 is below 0.629), plus 26 `short_literal` queries, one per numbered handbook section.
+
+```
+python evals/run_retrieval_eval.py --retriever all
+```
+
+```
+Recall@3 / MRR
+                    doc_wording (8)     paraphrase (10)      exact_term (4)     post_freeze (1)  short_literal (26)        all (49)
+tfidf                 1.000 / 1.000       0.600 / 0.500       1.000 / 1.000       1.000 / 1.000       1.000 / 1.000   0.918 / 0.898
+dense                 1.000 / 1.000       0.900 / 0.911       1.000 / 1.000       1.000 / 1.000       0.885 / 0.831   0.918 / 0.892
+hybrid                1.000 / 1.000       0.900 / 0.728       1.000 / 1.000       1.000 / 1.000       1.000 / 0.962   0.980 / 0.924
+keyword_first         1.000 / 1.000       0.900 / 0.911       1.000 / 1.000       1.000 / 1.000       0.962 / 0.950   0.959 / 0.955
+semantic_first        1.000 / 1.000       0.900 / 0.911       1.000 / 1.000       1.000 / 1.000       0.962 / 0.946   0.959 / 0.953
+keyword_first: switched to dense on 17 of 49: better 6, same 9, worse 2
+semantic_first: switched to tfidf on 13 of 49: better 4, same 9, worse 0
+```
+
+- **Neither channel is enough alone.** Each misses 4 of 49, but different ones: keywords fail on questions in the user's own words (6 of 10), semantic on short queries that quote the handbook (23 of 26).
+- **Any combination is better, and this set cannot rank them.** hybrid finds 48 of 49, the other two 47. That is one query.
+- **`keyword_first` needs the embedding model least.** It answered 32 of 49 without embedding the query: 20 of the 26 short queries, and 12 of the 23 others. For the same accuracy it is the cheapest and the easiest to explain.
+- **It is also the most fragile.** It reaches 47 only for thresholds from 0.286 to 0.307; at 0.25 or 0.35 it drops to 45. `semantic_first` reaches 47 anywhere from 0.546 to 0.633. TF-IDF scores for right and wrong answers overlap, so a low score is a poor sign of a wrong answer. Its 2 switches for the worse are correct keyword results with low scores.
+- **"WFH allowance" is still missed by all five.** Its keyword score is low enough to switch, but semantic search ranks the section 9th.
+
+**How the tests were set up.** The 26 queries, their selection rule and the decision rule for `semantic_first` were committed (`d5b6cc0`) before it was run. `keyword_first` was added afterwards, and its threshold was picked on these same 49 cases, so its result is a best case. The 26 queries copy the handbook's words, which favors keyword search by design; the totals depend on that mix.
+
+The default stays `hybrid`: the model reads all 3 passages, so finding the section matters more than ranking it first, and hybrid finds it most often here.

@@ -2,6 +2,8 @@
 
 A local agent with **two surfaces behind one CLI**: it connects to the **existing, frozen** Employee MCP server over stdio for people/org questions, and answers company-policy questions from a small local **policy handbook (RAG, with citations)**: hybrid search (TF-IDF + dense embeddings) to find passages, and an exact-text grep tool to verify literals or confirm the handbook doesn't mention something. The LLM picks the right surface per request (tool-shaped routing — both are just tools in the same loop), every write stays gated behind human confirmation, and a trajectory + citation eval harness proves both surfaces and the boundary between them.
 
+**About this repository.** This is my own version, which I maintain outside work. The team project I worked on during my internship has its own private codebase. Every result here comes from the synthetic handbook in `policies/` and the cases in `evals/`; none is a company result.
+
 ---
 
 ## 1. Prerequisites
@@ -84,7 +86,7 @@ Point `MCP_PYTHON` / `MCP_SERVER_CWD` at the **server's** venv/repo from 2a — 
 | `EMP_MCP_READ_ONLY` | `true` | **Safe-by-default.** All writes rejected at the server itself, even if HITL is confirmed with `y`. Set `false` only when you intend to run the onboarding/write demo in §5. |
 | `EMP_MCP_DEBUG` | `false` | Passed through to the MCP server; `true` includes tracebacks in error messages. Keep `false` outside local debugging. |
 | `HITL_AUTO_APPROVE` | `false` | **DANGEROUS** if `true` — skips the write confirmation prompt. Evals-only; never for interactive/demo use. |
-| `POLICY_RETRIEVER` | `hybrid` | How `search_policies` retrieves: `hybrid` (default: TF-IDF + dense embeddings, fused with RRF), `dense`, or `tfidf`. `hybrid`/`dense` need the `[dense]` extra and the downloaded model, or startup fails with the fix (no silent fallback to `tfidf`). |
+| `POLICY_RETRIEVER` | `hybrid` | How `search_policies` retrieves: `hybrid` (default: TF-IDF + dense embeddings, fused with RRF), `dense`, `tfidf`, `keyword_first` (TF-IDF, dense when keywords match badly) or `semantic_first` (the reverse). All but `tfidf` need the `[dense]` extra and the downloaded model, or startup fails with the fix (no silent fallback to `tfidf`). |
 
 **Windows note:** a wrong `MCP_SERVER_CWD` (or a `MCP_PYTHON` that isn't the MCP server's own venv interpreter) is the most common cause of "connects but no tools" / "connection closed." Use absolute paths, not relative ones.
 
@@ -110,7 +112,7 @@ one command — no LLM tokens spent:
 
 This runs, in order: `pytest tests/ -q` (every no-LLM, no-subprocess unit test
 in `tests/`, listed in §6), `python -m agent.rag --rebuild` (policy index build),
-`python evals/run_retrieval_eval.py --retriever hybrid` (retrieval metrics on the 29
+`python evals/run_retrieval_eval.py --retriever hybrid` (retrieval metrics on the 55
 retrieval cases, no LLM), `python evals/run_checker_eval.py` (the eval checker rejects known-bad
 outcomes, no LLM), and `python evals/run_evals.py --dry-run --split all` (MCP connects,
 all 6 tools discovered, 42 cases parse — no model call made). It stops and reports the failing step's
@@ -140,10 +142,11 @@ Raw checks, no LLM call:
 ./.venv/Scripts/python -m agent.rag --rebuild                                              # force a rebuild
 ```
 
-To measure retrieval quality (no LLM, a few seconds), run the retrieval eval on the 29 cases in `evals/retrieval_cases.yaml` (28 frozen, plus 1 `post_freeze` case written after the retriever decisions):
+To measure retrieval quality (no LLM, a few seconds), run the retrieval eval on the 55 cases in `evals/retrieval_cases.yaml` (28 frozen, 1 `post_freeze` case written after the retriever decisions, and 26 short queries, one per handbook section):
 
 ```bash
-./.venv/Scripts/python evals/run_retrieval_eval.py --retriever hybrid   # or tfidf / dense; -k for Recall@k
+./.venv/Scripts/python evals/run_retrieval_eval.py --retriever hybrid   # any retriever name; -k for Recall@k
+./.venv/Scripts/python evals/run_retrieval_eval.py --retriever all      # compare all five in one table
 ```
 
 It prints Recall@3, MRR and false-recall per case kind; every run so far, with the exact command, is in `evals/retrieval_report.md`.
@@ -326,7 +329,7 @@ hr-assistant-agent/
 │   ├── run_evals.py        # agent runner: pass/fail table, non-zero exit on failure, --repeat N, --case ID
 │   ├── report.md            # committed model-backed agent runs
 │   ├── runs/                # every answer and trajectory of saved runs, one JSON line per case
-│   ├── retrieval_cases.yaml # 29 retrieval cases (doc_wording / paraphrase / exact_term / unanswerable, + 1 post_freeze)
+│   ├── retrieval_cases.yaml # 55 retrieval cases (doc_wording / paraphrase / exact_term / short_literal / unanswerable, + 1 post_freeze)
 │   ├── run_retrieval_eval.py # retrieval eval, no LLM: Recall@k, MRR, false-recall per kind
 │   └── retrieval_report.md  # every retrieval eval run, with its command
 ├── demos/
@@ -357,6 +360,7 @@ hr-assistant-agent/
 │   ├── test_loop_grep.py        # grep wiring in the loop, grep cap, prompt rules 8 and 11
 │   └── data/tfidf_payload_snapshot.json # pre-hybrid search_policies payloads, for the tfidf test
 ├── .github/workflows/ci.yml   # free checks across both repos, on push/PR and weekly
+├── .github/workflows/retrieval-eval.yml # compares all five retrievers when retrieval changes (no LLM)
 ├── scripts/
 │   └── smoke.ps1             # one-command, token-free wiring check (§3)
 ├── cli.py                    # interactive entrypoint

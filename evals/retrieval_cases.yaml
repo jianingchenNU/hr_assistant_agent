@@ -16,6 +16,10 @@
 #                       post_freeze  - answerable; written AFTER the Phase 2 retriever decisions
 #                                      (from evals/probe_literals.py), so it played no part
 #                                      in choosing DENSE_MIN_SCORE or the coverage rule.
+#                       short_literal - answerable; 1-3 words copied from the handbook that occur
+#                                      in exactly one section, one query per numbered section.
+#                                      Written before the "semantic_first" retriever was ever run (it was then named "fallback"), to
+#                                      test it where keyword search should be strongest.
 #                       unanswerable - the handbook does not answer it
 #   expected_citations  answerable kinds only: exact "filename § section"
 #                       strings (RetrievedChunk.citation()); a hit on ANY one
@@ -175,3 +179,135 @@
   kind: post_freeze
   query: "What is the $75 limit for?"
   expected_citations: ["expenses.md § 4. Travel"]
+
+# --- short_literal (one per numbered section; committed before the semantic_first retriever was run) ---
+
+- id: sl_expenses_1
+  kind: short_literal
+  query: "job duties"
+  expected_citations: ["expenses.md § 1. Overview"]
+
+- id: sl_expenses_2
+  kind: short_literal
+  query: "VP-level exception"
+  expected_citations: ["expenses.md § 2. Submission Window"]
+
+- id: sl_expenses_3
+  kind: short_literal
+  query: "self-certified"
+  expected_citations: ["expenses.md § 3. Approval Thresholds"]
+
+- id: sl_expenses_4
+  kind: short_literal
+  query: "economy class"
+  expected_citations: ["expenses.md § 4. Travel"]
+
+- id: sl_expenses_5
+  kind: short_literal
+  query: "parking fines"
+  expected_citations: ["expenses.md § 5. Non-Reimbursable Items"]
+
+- id: sl_onboarding_1
+  kind: short_literal
+  query: "offer letter"
+  expected_citations: ["onboarding_checklist.md § 1. Before Day 1"]
+
+- id: sl_onboarding_2
+  kind: short_literal
+  query: "badge issuance"
+  expected_citations: ["onboarding_checklist.md § 2. Week 1"]
+
+- id: sl_onboarding_3
+  kind: short_literal
+  query: "payroll cycle"
+  expected_citations: ["onboarding_checklist.md § 3. Week 2-4"]
+
+- id: sl_onboarding_4
+  kind: short_literal
+  query: "survey feedback"
+  expected_citations: ["onboarding_checklist.md § 4. 90-Day Check-In"]
+
+- id: sl_parental_1
+  kind: short_literal
+  query: "foster placement"
+  expected_citations: ["parental_leave.md § 1. Overview"]
+
+- id: sl_parental_2
+  kind: short_literal
+  query: "continuous employment"
+  expected_citations: ["parental_leave.md § 2. Eligibility"]
+
+- id: sl_parental_3
+  kind: short_literal
+  query: "two blocks"
+  expected_citations: ["parental_leave.md § 3. Leave Duration"]
+
+- id: sl_parental_4
+  kind: short_literal
+  query: "secondary caregivers"
+  expected_citations: ["parental_leave.md § 4. Primary and Secondary Caregivers"]
+
+- id: sl_parental_5
+  kind: short_literal
+  query: "reinstatement"
+  expected_citations: ["parental_leave.md § 5. Job Protection"]
+
+- id: sl_pto_1
+  kind: short_literal
+  query: "pro-rated"
+  expected_citations: ["pto_leave.md § 1. Overview"]
+
+- id: sl_pto_2
+  kind: short_literal
+  query: "1.67"
+  expected_citations: ["pto_leave.md § 2. Annual PTO Allowance"]
+
+- id: sl_pto_3
+  kind: short_literal
+  query: "forfeited"
+  expected_citations: ["pto_leave.md § 3. Carryover"]
+
+- id: sl_pto_4
+  kind: short_literal
+  query: "termination"
+  expected_citations: ["pto_leave.md § 4. Sick Leave"]
+
+- id: sl_pto_5
+  kind: short_literal
+  query: "30 hours"
+  expected_citations: ["pto_leave.md § 5. Part-Time Accrual"]
+
+- id: sl_pto_6
+  kind: short_literal
+  query: "weeks in advance"
+  expected_citations: ["pto_leave.md § 6. Requesting Time Off"]
+
+- id: sl_remote_1
+  kind: short_literal
+  query: "hybrid work model"
+  expected_citations: ["remote_work.md § 1. Overview"]
+
+- id: sl_remote_2
+  kind: short_literal
+  query: "days per week"
+  expected_citations: ["remote_work.md § 2. Standard Hybrid Schedule"]
+
+- id: sl_remote_3
+  kind: short_literal
+  query: "written manager approval"
+  expected_citations: ["remote_work.md § 3. Remote Days Requiring Approval"]
+
+- id: sl_remote_4
+  kind: short_literal
+  query: "client-facing"
+  expected_citations: ["remote_work.md § 4. Fully Remote Roles"]
+
+- id: sl_remote_5
+  kind: short_literal
+  query: "home office stipend"
+  expected_citations: ["remote_work.md § 5. Equipment"]
+
+- id: sl_remote_6
+  kind: short_literal
+  query: "country of record"
+  expected_citations: ["remote_work.md § 6. International Remote Work"]

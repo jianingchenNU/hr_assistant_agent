@@ -281,3 +281,42 @@ def test_load_policy_index_never_falls_back_to_tfidf(corpus, monkeypatch) -> Non
         rag.load_policy_index("hybrid", corpus, corpus.parent / "i.json")
     with pytest.raises(ValueError, match="POLICY_RETRIEVER must be one of"):
         rag.load_policy_index("bm25", corpus, corpus.parent / "i.json")
+
+
+# --- one channel first, the other as backup ----------------------------------------
+
+
+def _citations(res: rag.SearchResult) -> list[str]:
+    return [r.citation() for r in res.ranking]
+
+
+def test_keyword_first_does_not_embed_the_query_when_keywords_match_well(corpus) -> None:
+    emb = FakeEmbedder()
+    res = rag.search("alcohol reimbursed travel", _index(corpus, "keyword_first", emb))
+    assert _citations(res) == _citations(rag.search("alcohol reimbursed travel", _index(corpus, "tfidf")))
+    assert res.coverage == "found" and res.channel_top1["dense"] is None
+    assert emb.queries == []  # the point of this order: no model call for most questions
+
+
+def test_keyword_first_switches_to_semantic_when_keywords_match_badly(corpus) -> None:
+    """"baby" is not in the handbook; only the meaning leads to parental leave."""
+    res = rag.search("baby", _index(corpus, "keyword_first"), dense_min_score=0.5)
+    assert _citations(res) == _citations(rag.search("baby", _index(corpus, "dense")))
+    assert res.results[0].citation() == "leave.md § 1. Parental Leave" and res.coverage == "found"
+
+
+def test_semantic_first_is_dense_while_the_dense_score_is_high_enough(corpus) -> None:
+    res = rag.search("baby", _index(corpus, "semantic_first"), dense_min_score=0.5)
+    assert _citations(res) == _citations(rag.search("baby", _index(corpus, "dense")))
+    assert res.coverage == "found" and res.channel_top1["tfidf"] is None
+
+
+def test_semantic_first_switches_to_keywords_when_the_dense_score_is_low(corpus) -> None:
+    res = rag.search("alcohol reimbursed", _index(corpus, "semantic_first"), dense_min_score=1.01)
+    assert _citations(res) == _citations(rag.search("alcohol reimbursed", _index(corpus, "tfidf")))
+    assert res.coverage == "weak" and res.results[0].scores["dense"] is None
+
+
+def test_semantic_first_keeps_a_weak_semantic_result_when_no_keyword_matches(corpus) -> None:
+    res = rag.search("baby", _index(corpus, "semantic_first"), dense_min_score=1.01)
+    assert res.coverage == "weak" and res.results[0].citation() == "leave.md § 1. Parental Leave"
